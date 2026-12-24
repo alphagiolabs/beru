@@ -129,9 +129,13 @@ def run_preview():
             ({"rotation": 90}, (90, 160)),
             ({"output_height": 44}, (78, 44)),
         ):
-            result = processor.render_preview_frame({**payload, **fields})
+            frame_path = str(Path(directory) / "preview.png")
+            result = processor.render_preview_frame(
+                {**payload, **fields, "frame_output_path": frame_path}
+            )
             assert result.get("ok"), result
             assert (result["width"], result["height"]) == expected, (fields, result)
+            Path(frame_path).unlink()
 
 
 def check_regions_follow_the_transform():

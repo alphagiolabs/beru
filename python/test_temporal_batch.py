@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import capacity
 import temporal_pipeline
 from batch_context import BatchContext
 from filters import build_filter_complex
@@ -109,6 +110,34 @@ def test_independent_parity(folder):
     assert_parity(src, folder / "common-prefix", [blur, *OPS], "yuv444p")
 
 
+def test_texture_budget_parity(folder):
+    _, marked = texture()
+    ops = []
+    for x in (4, 170):
+        region = {"x": x, "y": 40, "w": 18, "h": 24}
+        marked[:, 40:64, x:x + 18] = 255
+        ops.append({**OPS[0], "region": region, "delogo_method": "inpaint"})
+    src = source(folder, "textures", marked[:8])
+    with patch.object(capacity, "get_available_ram_mb", return_value=4096):
+        assert_parity(src, folder / "textures-shared", ops, "yuv444p")
+    with patch.object(capacity, "get_available_ram_mb", return_value=16):
+        assert_parity(src, folder / "textures-serial", ops, "yuv444p", expected_decoders=2)
+    assert pixels(folder / "textures-shared/batch/export.mkv") == pixels(
+        folder / "textures-serial/batch/export.mkv"
+    ), "Memory pressure must not change the result"
+
+
+def test_many_regions_use_bounded_groups(folder):
+    _, marked = texture()
+    src = source(folder, "many", marked[:3])
+    ops = [
+        {**OPS[0], "region": {"x": x, "y": y, "w": 8, "h": 8}}
+        for y in (4, 88) for x in (4, 86, 170)
+    ]
+    with patch.object(capacity, "get_available_ram_mb", return_value=4096):
+        assert_parity(src, folder / "groups", ops, "yuv444p", expected_decoders=2)
+
+
 def test_serial_dependencies_and_windows(folder):
     _, marked = texture()
     src = source(folder, "serial-fallbacks", marked)
@@ -209,6 +238,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="beru-temporal-batch-") as directory:
         root = Path(directory)
         test_independent_parity(root)
+        test_texture_budget_parity(root)
+        test_many_regions_use_bounded_groups(root)
         test_serial_dependencies_and_windows(root)
         test_cancellation_and_progress(root)
         test_variable_timing_and_budget(root)

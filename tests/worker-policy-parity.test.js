@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import os from "node:os";
-import { estimateJobRamMb, resolveBatchWorkers } from "../main/workerPolicy.js";
+import { estimateJobRamMb, planCapacity, resolveBatchWorkers } from "../main/workerPolicy.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -96,4 +98,40 @@ print(json.dumps(results))
   );
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual(expected);
+});
+
+it("validates both runtimes against the shared capacity fixtures corpus", () => {
+  const fixtures = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), "resources", "capacity-fixtures.json"), "utf8"),
+  );
+  for (const item of fixtures.cases) {
+    vi.spyOn(os, "cpus").mockReturnValue(Array.from({ length: item.cpus }, () => ({})));
+    try {
+      const maxPixels = Math.max(...item.jobs.map((job) => job.sourceWidth * job.sourceHeight), 0);
+      const plan = planCapacity({
+        hwEncoder: item.hwEncoder,
+        jobCount: item.jobCount,
+        maxSourcePixels: maxPixels,
+        mode: item.mode,
+        hasVideoFilters: item.hasVideoFilters,
+        encodeProfile: item.encodeProfile,
+        jobEntries: item.jobs,
+        availableRamMb: item.availableRamMb,
+      });
+      const jobRam = item.jobs.map((job) =>
+        estimateJobRamMb({
+          ...job,
+          hwEncoder: item.hwEncoder,
+          hasVideoFilters: item.hasVideoFilters,
+          encodeProfile: item.encodeProfile,
+        }),
+      );
+      expect(plan.workers, item.name).toBe(item.expected.workers);
+      expect(plan.reason, item.name).toBe(item.expected.reason);
+      expect(jobRam, item.name).toEqual(item.expected.jobRamMb);
+      expect(plan.perJobRamMb, item.name).toBe(Math.max(...item.expected.jobRamMb));
+    } finally {
+      vi.restoreAllMocks();
+    }
+  }
 });

@@ -27,7 +27,7 @@ function listPythonTests() {
     .sort();
 }
 
-function main() {
+async function main() {
   const files = listPythonTests();
   if (files.length === 0) {
     console.error(`${RED}test:python: no test_*.py files found in ${PYTHON_DIR}${RESET}`);
@@ -55,7 +55,7 @@ function main() {
       }
     }
   } finally {
-    testEnvironment.cleanup();
+    await testEnvironment.cleanup();
   }
 
   console.log(`\n${GREEN}test:python: all ${files.length} test files passed${RESET}`);
@@ -64,5 +64,5 @@ function main() {
 
 const invokedAs = process.argv[1] ? path.resolve(process.argv[1]) : "";
 if (invokedAs.toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
-  process.exitCode = main();
+  process.exitCode = await main();
 }

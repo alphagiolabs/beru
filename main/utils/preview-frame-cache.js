@@ -1,19 +1,30 @@
-import { createHash } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { jobMediaSources } from "../../shared/job-manifest.js";
 import {
   renderPreviewFrame as renderWorkerFrame,
   disposePreviewFrameWorker as disposeWorker,
 } from "./preview-frame.js";
 import { runMediaTask } from "./media-task-pool.js";
+import { getPreviewFrameCacheDirectory } from "./paths.js";
+import { createPreviewFrameDiskCache } from "./preview-frame-disk-cache.js";
 
-const MAX_FRAMES = 32;
-const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 1024 * 1024;
-const frames = new Map();
 const inFlight = new Map();
-let retainedBytes = 0;
+let diskCache = null;
+let diskCacheDirectory = null;
 let generation = 0;
+
+function getDiskCache() {
+  const directory = getPreviewFrameCacheDirectory();
+  if (!diskCache || diskCacheDirectory !== directory) {
+    diskCache = createPreviewFrameDiskCache({ directory });
+    diskCacheDirectory = directory;
+  }
+  return diskCache;
+}
 
 async function frameKey(payload) {
   if (!payload?.input_path) return null;
@@ -27,7 +38,7 @@ async function frameKey(payload) {
     );
     const files = await Promise.all(
       [...paths].map(async (filePath) => {
-        const info = await stat(filePath);
+        const info = await fs.stat(filePath);
         if (!info.isFile()) throw new Error("Preview media is not a file");
         return [filePath, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs];
       }),
@@ -38,50 +49,86 @@ async function frameKey(payload) {
   }
 }
 
-function remember(key, result) {
-  if (result?.ok !== true || typeof result.data_url !== "string" || !result.data_url) return;
-  const bytes = Buffer.byteLength(result.data_url) + Buffer.byteLength(key);
-  if (bytes > MAX_BYTES) return;
-  while (frames.size >= MAX_FRAMES || retainedBytes + bytes > MAX_BYTES) {
-    const oldest = frames.keys().next().value;
-    retainedBytes -= frames.get(oldest).bytes;
-    frames.delete(oldest);
+function normalizeTimestamp(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+function frameVersion(stat) {
+  return `${stat.size}-${Math.trunc(stat.mtimeMs)}`;
+}
+
+async function pngSize(filePath) {
+  try {
+    const handle = await fs.open(filePath, "r");
+    try {
+      const header = Buffer.alloc(24);
+      const { bytesRead } = await handle.read(header, 0, 24, 0);
+      if (
+        bytesRead < 24 ||
+        header.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a" ||
+        header.subarray(12, 16).toString("ascii") !== "IHDR"
+      )
+        return { width: 0, height: 0 };
+      return { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return { width: 0, height: 0 };
   }
-  frames.set(key, { result: { ...result }, bytes });
-  retainedBytes += bytes;
 }
 
 async function renderFrame(payload, render) {
   const epoch = generation;
   const key = await frameKey(payload);
-  if (epoch !== generation) return { ok: false, cancelled: true, error: "Preview cancelado" };
+  if (epoch !== generation) return { ok: false, cancelled: true };
   if (key) {
-    const hit = frames.get(key);
+    const hit = await getDiskCache().get(key);
+    if (epoch !== generation) return { ok: false, cancelled: true };
     if (hit) {
-      frames.delete(key);
-      frames.set(key, hit);
-      return { ...hit.result };
+      const { width, height } = await pngSize(hit.path);
+      return {
+        ok: true,
+        path: hit.path,
+        version: frameVersion(hit.stat),
+        width,
+        height,
+        timestamp: normalizeTimestamp(payload.timestamp),
+      };
     }
     const pending = inFlight.get(key);
     if (pending) return pending;
   }
   const request = runMediaTask(
-    () =>
-      epoch === generation
-        ? render(payload)
-        : { ok: false, cancelled: true, error: "Preview cancelado" },
-    { interactive: true },
-  )
-    .then(async (result) => {
-      if (key && epoch === generation && result?.ok && result.data_url) {
-        const currentKey = await frameKey(payload);
-        if (epoch === generation && currentKey === key) remember(key, result);
+    async () => {
+      if (epoch !== generation) return { ok: false, cancelled: true };
+      const tempPath = path.join(os.tmpdir(), `beru-preview-${process.pid}-${randomUUID()}.png`);
+      try {
+        const result = await render({ ...payload, frame_output_path: tempPath });
+        if (epoch !== generation) return { ok: false, cancelled: true };
+        if (!result?.ok) return result;
+        if (result.path !== tempPath) return { ok: false, code: "preview_image_missing" };
+        const { width, height } = await pngSize(tempPath);
+        if (!width || !height) return { ok: false, code: "preview_image_missing" };
+        const stored = key && (await getDiskCache().put(key, tempPath));
+        if (!stored) return { ok: false, code: "preview_save_failed" };
+        return {
+          ok: true,
+          path: stored.path,
+          version: frameVersion(stored.stat),
+          width,
+          height,
+          timestamp: result.timestamp ?? normalizeTimestamp(payload.timestamp),
+        };
+      } finally {
+        await fs.rm(tempPath, { force: true }).catch(() => {});
       }
-      return result;
-    })
-    .finally(() => {
-      if (key && inFlight.get(key) === request) inFlight.delete(key);
-    });
+    },
+    { interactive: true },
+  ).finally(() => {
+    if (key && inFlight.get(key) === request) inFlight.delete(key);
+  });
   if (key) inFlight.set(key, request);
   return request;
 }
@@ -96,8 +143,6 @@ export function renderSourceFrame(payload) {
 
 export function disposePreviewFrameWorker() {
   generation += 1;
-  frames.clear();
-  retainedBytes = 0;
   inFlight.clear();
   disposeWorker();
 }

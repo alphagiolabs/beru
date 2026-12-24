@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import useEditorStore from "../../stores/useEditorStore.js";
 import { buildExportJob } from "../../utils/export-pipeline.js";
+import { editingSnapshot } from "../../utils/editing-signature.js";
 import { createJobSignatureCache, stampJobTimestamp } from "../../utils/job-signature.js";
 import { normalizeTiming } from "../../../shared/clip-timeline.js";
 import { createPreviewRequests } from "../../utils/preview-requests.js";
+import { beruLocalUrl } from "../../utils/beru-url.js";
 
 export function useCompositionPreview({ open, document, entry, onError }) {
   const get = useEditorStore.getState;
@@ -37,7 +39,7 @@ export function useCompositionPreview({ open, document, entry, onError }) {
         timestamp,
       );
     const signature = () =>
-      signatureFor([entry.id, entry.item, get().encodeProfile], timestamp, job);
+      signatureFor([entry.id, editingSnapshot(entry.item), get().encodeProfile], timestamp, job);
     const request = requests.begin(
       { document, timestamp, signature: signature() },
       (owner) =>
@@ -51,7 +53,7 @@ export function useCompositionPreview({ open, document, entry, onError }) {
     try {
       const response = await window.api.renderPreviewFrame(job());
       if (!request.isCurrent()) return;
-      if (response?.ok) setFrame(response.data_url);
+      if (response?.ok && response.path) setFrame(beruLocalUrl(response.path, response.version));
       else if (!response?.cancelled) onError();
     } catch {
       if (request.isCurrent()) onError();

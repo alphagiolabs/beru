@@ -102,7 +102,7 @@ class ClipRenderer:
     def _render_once(self, job, progress_range, force_video_encode):
         temporal = any(
             isinstance(op, dict) and str(op.get("mode") or "").lower() == "delogo"
-            and str(op.get("delogo_method") or op.get("delogoMethod") or "").lower() in {"temporal", "inpaint"}
+            and str(op.get("delogo_method") or op.get("delogoMethod") or "").lower() in {"temporal", "inpaint", "ai"}
             for op in job.get("operations", []) or []
         )
         if temporal:

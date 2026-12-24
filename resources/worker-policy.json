@@ -44,5 +44,28 @@
     "fullHd": 1.5
   },
   "memoryBudgetFraction": 0.8,
-  "minimumJobRamMb": 64
+  "minimumJobRamMb": 64,
+  "patchMemory": {
+    "maxParallelPatches": 4,
+    "maxPatchPixels": 921600,
+    "maxTextureWorkers": 4,
+    "aiContext": 96,
+    "aiInferenceMb": 384,
+    "textureWorkerBaseMb": 12,
+    "textureWorkerBytesPerPixel": 30,
+    "patchBytesPerPixel": 36,
+    "motionBytesPerPixel": 20,
+    "frameWindowBudgetMb": 64,
+    "aiBytesPerPixel": 80,
+    "motionPad": 32,
+    "inpaintPadBase": 96,
+    "minEdgeFeather": 0,
+    "defaultEdgeFeather": 6,
+    "maxEdgeFeather": 40,
+    "minTemporalRadius": 1,
+    "defaultTemporalRadius": 3,
+    "maxTemporalRadius": 15,
+    "inpaintRadius": 3,
+    "aiRadius": 1
+  }
 }

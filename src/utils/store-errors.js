@@ -1,4 +1,6 @@
 const STORE_ERROR_KEYS = {
+  preview_image_missing: "preview.imageMissing",
+  preview_save_failed: "preview.saveFailed",
   api_unavailable: "errors.noApi",
   busy: "queue.processingBusy",
   already_processing: "queue.processingBusy",

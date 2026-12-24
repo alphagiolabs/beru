@@ -8,6 +8,7 @@ import threading
 from dataclasses import dataclass
 
 import media_probe
+from capacity import MAX_PARALLEL_PATCHES
 from color_validation import _validate_drawtext_color
 from frame_geometry import is_identity_transform, transform_filters
 from datetime_stamp import (
@@ -588,12 +589,12 @@ def build_filter_complex(operations, video_w, video_h, watermark=None, *, ffmpeg
         elif mode == "delogo":
             prev = f"tmp{n-1}" if n > 0 else None
             patch = None
-            if temporal_resolver and (op.get("delogo_method") or "").lower() in {"temporal", "inpaint"}:
+            if temporal_resolver and (op.get("delogo_method") or "").lower() in {"temporal", "inpaint", "ai"}:
                 resolve_batch = getattr(temporal_resolver, "resolve_batch", None)
-                if (resolve_batch and batch_prefix_safe and op_index > batch_through
+                if (resolve_batch and op["delogo_method"] != "ai" and batch_prefix_safe and op_index > batch_through
                         and n not in batch_patches):
                     candidates = [{**op, "region": region}]
-                    for candidate in operations[op_index + 1:]:
+                    for candidate in operations[op_index + 1:op_index + MAX_PARALLEL_PATCHES]:
                         if (candidate.get("mode") != "delogo"
                                 or (candidate.get("delogo_method") or "").lower() not in {"temporal", "inpaint"}
                                 or _is_op_time_disabled(candidate)):

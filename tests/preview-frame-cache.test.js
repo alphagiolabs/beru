@@ -9,6 +9,11 @@ const mocks = vi.hoisted(() => ({
   dispose: vi.fn(),
   run: vi.fn(),
   handlers: new Map(),
+  userData: "",
+}));
+vi.mock("electron", () => ({
+  app: { isPackaged: false, getPath: () => mocks.userData },
+  ipcMain: { handle: (channel, handler) => mocks.handlers.set(channel, handler) },
 }));
 vi.mock("../main/utils/preview-frame.js", () => ({
   renderPreviewFrame: mocks.render,
@@ -22,11 +27,6 @@ const trustedSenderEvent = {
   senderFrame: { url: pathToFileURL(path.join(process.cwd(), "build", "index.html")).href },
 };
 
-vi.mock("electron", () => ({
-  app: { isPackaged: false },
-  ipcMain: { handle: (channel, handler) => mocks.handlers.set(channel, handler) },
-}));
-
 import {
   renderPreviewFrame,
   renderSourceFrame,
@@ -34,8 +34,31 @@ import {
 } from "../main/utils/preview-frame-cache.js";
 import { registerVideoHandlers } from "../main/handlers/video.js";
 
-const FRAME = { ok: true, data_url: "data:image/jpeg;base64,/9j/2Q==", width: 16, height: 16 };
-const NEW_FRAME = { ...FRAME, data_url: "data:image/jpeg;base64,/9j/AA==" };
+function pngBytes(width = 16, height = 16, fill = 0) {
+  const header = Buffer.alloc(24);
+  Buffer.from("89504e470d0a1a0a", "hex").copy(header, 0);
+  header.writeUInt32BE(13, 8);
+  header.write("IHDR", 12, "ascii");
+  header.writeUInt32BE(width, 16);
+  header.writeUInt32BE(height, 20);
+  return Buffer.concat([header, Buffer.alloc(64, fill)]);
+}
+
+function renderedFrame(width = 16, height = 16, fill = 0) {
+  return (payload) => {
+    const target = payload.frame_output_path;
+    fs.writeFileSync(target, pngBytes(width, height, fill));
+    return Promise.resolve({
+      ok: true,
+      path: target,
+      stat: { size: 88, mtimeMs: 1, ctimeMs: 1 },
+      width,
+      height,
+      timestamp: payload.timestamp ?? 0,
+    });
+  };
+}
+
 let directory;
 let input;
 let image;
@@ -45,8 +68,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.handlers.clear();
   mocks.run.mockImplementation((task) => Promise.resolve().then(task));
-  mocks.render.mockReset().mockResolvedValue({ ...FRAME });
+  mocks.render.mockReset().mockImplementation(renderedFrame(16, 16));
   directory = fs.mkdtempSync(path.join(os.tmpdir(), "beru-preview-cache-"));
+  mocks.userData = directory;
   input = path.join(directory, "source.mp4");
   image = path.join(directory, "logo.png");
   fs.writeFileSync(input, "source");
@@ -59,17 +83,38 @@ afterEach(() => {
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
-describe("exact preview frame cache", () => {
-  it("reuses a completed frame without admitting another media task", async () => {
-    expect(await renderPreviewFrame(job)).toEqual(FRAME);
-    expect(await renderPreviewFrame(JSON.parse(JSON.stringify(job)))).toEqual(FRAME);
+describe("exact preview frame artifact cache", () => {
+  it("reports a translated error code when the cache directory is unavailable", async () => {
+    fs.writeFileSync(path.join(directory, "preview-frames"), "blocked");
+    expect(await renderPreviewFrame(job)).toEqual({ ok: false, code: "preview_save_failed" });
+  });
+
+  it("only accepts the temporary output allocated by main", async () => {
+    mocks.render.mockResolvedValueOnce({ ok: true, path: image });
+    expect(await renderPreviewFrame(job)).toEqual({ ok: false, code: "preview_image_missing" });
+    expect(fs.readFileSync(image, "utf8")).toBe("image");
+  });
+
+  it("stores the rendered frame as a PNG artifact and reuses it without another media task", async () => {
+    const first = await renderPreviewFrame(job);
+    expect(first).toMatchObject({ ok: true, width: 16, height: 16, timestamp: 1.5 });
+    expect(first.path.startsWith(path.join(directory, "preview-frames"))).toBe(true);
+    expect(first.version).toMatch(/^\d+-\d+$/);
+    expect(fs.existsSync(first.path)).toBe(true);
+    const again = await renderPreviewFrame(JSON.parse(JSON.stringify(job)));
+    expect(again).toEqual(first);
     expect(mocks.render).toHaveBeenCalledTimes(1);
     expect(mocks.run).toHaveBeenCalledTimes(1);
+    expect(mocks.render.mock.calls[0][0].frame_output_path).toBeTypeOf("string");
+    expect(mocks.render.mock.calls[0][0].frame_output_path.startsWith(directory)).toBe(false);
   });
 
   it("shares concurrent identical renders instead of replacing one of them", async () => {
-    const results = await Promise.all([renderPreviewFrame(job), renderPreviewFrame({ ...job })]);
-    expect(results).toEqual([FRAME, FRAME]);
+    const [first, second] = await Promise.all([
+      renderPreviewFrame(job),
+      renderPreviewFrame({ ...job }),
+    ]);
+    expect(first).toEqual(second);
     expect(mocks.render).toHaveBeenCalledTimes(1);
   });
 
@@ -79,10 +124,13 @@ describe("exact preview frame cache", () => {
     ["dimensions", { source_width: 3840, source_height: 2160 }],
     ["watermark", { watermark: { enabled: true, type: "text", text: "Changed" } }],
   ])("renders a new frame when %s changes", async (_name, change) => {
-    await renderPreviewFrame(job);
-    mocks.render.mockResolvedValueOnce(NEW_FRAME);
-    expect(await renderPreviewFrame({ ...job, ...change })).toEqual(NEW_FRAME);
-    expect(await renderPreviewFrame(job)).toEqual(FRAME);
+    const first = await renderPreviewFrame(job);
+    mocks.render.mockImplementationOnce(renderedFrame(32, 16, 1));
+    const changed = await renderPreviewFrame({ ...job, ...change });
+    expect(changed).toMatchObject({ ok: true, width: 32 });
+    expect(changed.path).not.toBe(first.path);
+    const cached = await renderPreviewFrame(job);
+    expect(cached).toEqual(first);
     expect(mocks.render).toHaveBeenCalledTimes(2);
   });
 
@@ -98,12 +146,14 @@ describe("exact preview frame cache", () => {
       if (kind !== "overlay") delete payload.operations[0].image_path;
       if (kind !== "delogo image") delete payload.operations[0].delogo_image_path;
       if (kind !== "watermark image") delete payload.watermark;
-      await renderPreviewFrame(payload);
+      const first = await renderPreviewFrame(payload);
       const changed = kind === "source" ? input : image;
       const info = fs.statSync(changed);
       fs.utimesSync(changed, info.atime, new Date(info.mtimeMs + 5000));
-      mocks.render.mockResolvedValueOnce(NEW_FRAME);
-      expect(await renderPreviewFrame(payload)).toEqual(NEW_FRAME);
+      mocks.render.mockImplementationOnce(renderedFrame(20, 20, 2));
+      const second = await renderPreviewFrame(payload);
+      expect(second.width).toBe(20);
+      expect(second.path).not.toBe(first.path);
       expect(mocks.render).toHaveBeenCalledTimes(2);
     },
   );
@@ -117,11 +167,13 @@ describe("exact preview frame cache", () => {
   });
 
   it("keeps source-only frames separate from filtered previews", async () => {
-    await renderPreviewFrame(job);
-    mocks.render.mockResolvedValueOnce(NEW_FRAME);
-    expect(await renderSourceFrame(job)).toEqual(NEW_FRAME);
-    expect(await renderPreviewFrame(job)).toEqual(FRAME);
-    expect(await renderSourceFrame(job)).toEqual(NEW_FRAME);
+    const preview = await renderPreviewFrame(job);
+    mocks.render.mockImplementationOnce(renderedFrame(24, 24, 3));
+    const source = await renderSourceFrame(job);
+    expect(source.width).toBe(24);
+    expect(source.path).not.toBe(preview.path);
+    expect(await renderSourceFrame(job)).toEqual(source);
+    expect(await renderPreviewFrame(job)).toEqual(preview);
     expect(mocks.render).toHaveBeenCalledTimes(2);
   });
 
@@ -129,40 +181,17 @@ describe("exact preview frame cache", () => {
     "retries instead of caching an unsuccessful response: %j",
     async (failed) => {
       mocks.render.mockResolvedValueOnce(failed);
-      expect(await renderPreviewFrame(job)).toEqual(failed);
-      expect(await renderPreviewFrame(job)).toEqual(FRAME);
+      const first = await renderPreviewFrame(job);
+      if (failed.ok) expect(first).toMatchObject({ ok: false });
+      else expect(first).toEqual(failed);
+      const retried = await renderPreviewFrame(job);
+      expect(retried).toMatchObject({ ok: true, width: 16 });
       expect(mocks.render).toHaveBeenCalledTimes(2);
     },
   );
 
-  it("evicts the least recently used frame after reaching the entry limit", async () => {
-    for (let timestamp = 0; timestamp < 32; timestamp++) {
-      await renderPreviewFrame({ ...job, timestamp });
-    }
-    await renderPreviewFrame({ ...job, timestamp: 0 });
-    await renderPreviewFrame({ ...job, timestamp: 32 });
-    await renderPreviewFrame({ ...job, timestamp: 0 });
-    expect(mocks.render).toHaveBeenCalledTimes(33);
-    await renderPreviewFrame({ ...job, timestamp: 1 });
-    expect(mocks.render).toHaveBeenCalledTimes(34);
-  });
-
-  it("evicts large responses before reaching the entry limit", async () => {
-    mocks.render.mockResolvedValue({
-      ...FRAME,
-      data_url: `data:image/jpeg;base64,${"A".repeat(6 * 1024 * 1024)}`,
-    });
-    for (let timestamp = 0; timestamp < 6; timestamp++) {
-      await renderPreviewFrame({ ...job, timestamp });
-    }
-    await renderPreviewFrame({ ...job, timestamp: 5 });
-    expect(mocks.render).toHaveBeenCalledTimes(6);
-    await renderPreviewFrame({ ...job, timestamp: 0 });
-    expect(mocks.render).toHaveBeenCalledTimes(7);
-  });
-
-  it("clears cached frames and does not retain a render completed after disposal", async () => {
-    await renderPreviewFrame(job);
+  it("keeps cached artifacts across worker disposal but drops a completion after disposal", async () => {
+    const first = await renderPreviewFrame(job);
     let complete;
     mocks.render.mockImplementationOnce(
       () =>
@@ -172,12 +201,16 @@ describe("exact preview frame cache", () => {
     );
     const pending = renderPreviewFrame({ ...job, timestamp: 2 });
     await vi.waitFor(() => expect(complete).toBeTypeOf("function"));
+    const latePayload = mocks.render.mock.calls[1][0];
     disposePreviewFrameWorker();
-    complete(FRAME);
-    await pending;
-    await renderPreviewFrame(job);
-    await renderPreviewFrame({ ...job, timestamp: 2 });
-    expect(mocks.render).toHaveBeenCalledTimes(4);
+    complete(await renderedFrame(18, 18, 4)(latePayload));
+    expect(await pending).toMatchObject({ ok: false, cancelled: true });
+    expect(fs.existsSync(latePayload.frame_output_path)).toBe(false);
+    expect(await renderPreviewFrame(job)).toEqual(first);
+    mocks.render.mockImplementationOnce(renderedFrame(30, 30, 5));
+    const retried = await renderPreviewFrame({ ...job, timestamp: 2 });
+    expect(retried.width).toBe(30);
+    expect(mocks.render).toHaveBeenCalledTimes(3);
   });
 
   it("validates IPC access even when the requested frame is cached", async () => {
@@ -187,8 +220,9 @@ describe("exact preview frame cache", () => {
         allowed ? { ok: true, resolvedPath: input } : { ok: false, error: "Access revoked" },
     });
     const handle = mocks.handlers.get("video:renderPreviewFrame");
-    expect(await handle(trustedSenderEvent, job)).toEqual(FRAME);
-    expect(await handle(trustedSenderEvent, job)).toEqual(FRAME);
+    const first = await handle(trustedSenderEvent, job);
+    expect(first).toMatchObject({ ok: true, width: 16 });
+    expect(await handle(trustedSenderEvent, job)).toEqual(first);
     expect(mocks.render).toHaveBeenCalledTimes(1);
     allowed = false;
     expect(await handle(trustedSenderEvent, job)).toMatchObject({
@@ -205,9 +239,12 @@ describe("exact preview frame cache", () => {
     const handle = mocks.handlers.get("video:renderSourceFrame");
     const info = fs.statSync(input);
     const expected = { size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs };
-    expect(
-      await handle(trustedSenderEvent, { input_path: input, expected_stat: expected }),
-    ).toEqual(FRAME);
+    const first = await handle(trustedSenderEvent, {
+      input_path: input,
+      timestamp: 0,
+      expected_stat: expected,
+    });
+    expect(first).toMatchObject({ ok: true });
     fs.utimesSync(input, info.atime, new Date(info.mtimeMs + 5000));
     expect(
       await handle(trustedSenderEvent, { input_path: input, expected_stat: expected }),

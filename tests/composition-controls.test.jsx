@@ -93,7 +93,7 @@ it("discards an edited frame that finishes after closing and reopening the compo
   );
   await act(async () => button("Ver frame editado").click());
   act(() => useEditorStore.getState().setShowCompositionModal(false));
-  await act(async () => finish({ ok: true, data_url: "data:image/png;base64,OLD" }));
+  await act(async () => finish({ ok: true, path: "C:/frames/OLD.png", version: "1-1" }));
   act(() => useEditorStore.getState().setShowCompositionModal(true));
   expect(document.querySelector('img[alt="Frame de la edición capturada"]')).toBeNull();
 });
@@ -130,7 +130,8 @@ it("clears the edited frame when selecting another entry in the same document", 
   });
   window.api.renderPreviewFrame = vi.fn(async () => ({
     ok: true,
-    data_url: "data:image/png;base64,FRAME",
+    path: "C:/frames/FRAME.png",
+    version: "1-1",
   }));
   await act(async () => button("Ver frame editado").click());
   expect(document.querySelector('img[alt="Frame de la edición capturada"]')).not.toBeNull();
@@ -162,18 +163,19 @@ it("discards a pending frame after seeking and can render the new timestamp", as
     video.currentTime = 3;
     video.dispatchEvent(new Event("seeked"));
   });
-  await act(async () => finish({ ok: true, data_url: "data:image/png;base64,OLD" }));
+  await act(async () => finish({ ok: true, path: "C:/frames/OLD.png", version: "1-1" }));
   expect(document.querySelector('img[alt="Frame de la edición capturada"]')).toBeNull();
   expect(button("Ver frame editado").disabled).toBe(false);
   window.api.renderPreviewFrame.mockResolvedValue({
     ok: true,
-    data_url: "data:image/png;base64,NEW",
+    path: "C:/frames/NEW.png",
+    version: "1-1",
   });
   await act(async () => button("Ver frame editado").click());
   expect(window.api.renderPreviewFrame).toHaveBeenLastCalledWith(
     expect.objectContaining({ timestamp: 3 }),
   );
   expect(document.querySelector('img[alt="Frame de la edición capturada"]').src).toBe(
-    "data:image/png;base64,NEW",
+    "beru://local/C%3A%2Fframes%2FNEW.png?v=1-1",
   );
 });

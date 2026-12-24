@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { queueCapacityInput, capacityJobsSignature } from "../src/utils/batch-capacity.js";
+import {
+  queueCapacityInput,
+  capacityJobsSignature,
+  capacityFingerprint,
+} from "../src/utils/batch-capacity.js";
 
 describe("queueCapacityInput", () => {
   it("uses queue length and source pixels", () => {
@@ -66,5 +70,97 @@ describe("queueCapacityInput", () => {
     expect(capacityJobsSignature(queue, [], { enabled: true })).not.toBe(
       capacityJobsSignature(queue),
     );
+  });
+});
+
+describe("capacity summary and fingerprint", () => {
+  it("keeps adjacent Inpaint operations together across omitted export placeholders", () => {
+    const patch = {
+      mode: "delogo",
+      delogoMethod: "inpaint",
+      region: { x: 0.1, y: 0.2, w: 0.2, h: 0.1 },
+    };
+    const next = { ...patch, region: { ...patch.region, x: 0.7 } };
+    const video = { width: 1920, height: 1080, operations: [patch, next] };
+    const placeholders = [{ mode: "text", text: " " }, { mode: "image" }, { mode: "datetime" }];
+    const withEmpty = { ...video, operations: [patch, ...placeholders, next] };
+    expect(queueCapacityInput([withEmpty])).toEqual(queueCapacityInput([video]));
+    expect(capacityFingerprint([withEmpty])).toBe(capacityFingerprint([video]));
+  });
+
+  it("sends a compact ordered operation summary that preserves adjacency groups", () => {
+    const item = {
+      width: 1920,
+      height: 1080,
+      operations: [
+        { mode: "text", text: "hola", region: { x: 0.1, y: 0.1, w: 0.2, h: 0.1 } },
+        {
+          mode: "delogo",
+          delogoMethod: "temporal",
+          temporalRadius: 4,
+          edgeFeather: 6,
+          region: { x: 0.1, y: 0.1, w: 0.2, h: 0.1 },
+        },
+        { mode: "delogo", delogoMethod: "blur", region: { x: 0, y: 0, w: 0.1, h: 0.1 } },
+        {
+          mode: "delogo",
+          delogoMethod: "inpaint",
+          region: { x: 0, y: 0, w: 0.1, h: 0.1 },
+        },
+      ],
+    };
+    const input = queueCapacityInput([item]);
+    expect(input.jobs[0].operations).toEqual([
+      0,
+      { m: "temporal", r: [0.1, 0.1, 0.2, 0.1], f: 6, q: 4 },
+      0,
+      { m: "inpaint", r: [0, 0, 0.1, 0.1], f: null, q: null },
+    ]);
+    const editedText = {
+      ...item,
+      operations: [{ ...item.operations[0], text: "otro" }, ...item.operations.slice(1)],
+    };
+    expect(capacityJobsSignature([editedText])).toBe(capacityJobsSignature([item]));
+  });
+
+  it("does not revisit the same immutable queue for unrelated store updates", () => {
+    const item = { width: 640, height: 480 };
+    let reads = 0;
+    const queue = [item];
+    Object.defineProperty(queue, 0, {
+      get() {
+        reads++;
+        return item;
+      },
+    });
+    const regions = [];
+    const watermark = { enabled: false };
+    const first = capacityFingerprint(queue, regions, watermark);
+    const initialReads = reads;
+    expect(capacityFingerprint(queue, regions, watermark)).toBe(first);
+    expect(queueCapacityInput(queue, regions, watermark).jobs).toHaveLength(1);
+    expect(reads).toBe(initialReads);
+    expect(capacityFingerprint(queue, regions, { enabled: true })).not.toBe(first);
+  });
+
+  it("derives the signature from cached per-item entries without rescanning", () => {
+    const base = {
+      path: "C:/videos/a.mp4",
+      width: 1920,
+      height: 1080,
+      operations: [
+        { mode: "delogo", delogoMethod: "inpaint", region: { x: 0.1, y: 0.1, w: 0.2, h: 0.1 } },
+      ],
+    };
+    const first = capacityFingerprint([base]);
+    const progressed = capacityFingerprint([{ ...base, status: "processing", progress: 40 }]);
+    expect(progressed).toBe(first);
+    const moved = capacityFingerprint([
+      {
+        ...base,
+        operations: [{ ...base.operations[0], region: { x: 0.2, y: 0.1, w: 0.2, h: 0.1 } }],
+      },
+    ]);
+    expect(moved).not.toBe(first);
   });
 });

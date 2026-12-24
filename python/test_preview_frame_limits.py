@@ -20,7 +20,7 @@ PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4
 
 class FakeProcess:
     def __init__(self, image):
-        self.stdout = io.BytesIO(image)
+        self.stdout = io.BytesIO(b"")
         self.stderr = io.BytesIO(b"")
         self.returncode = 0
         self.killed = False
@@ -33,46 +33,68 @@ class FakeProcess:
         self.returncode = -9
 
 
+def fake_popen(image):
+    def launch(cmd, *args, **kwargs):
+        output = cmd[-1]
+        if isinstance(output, (str, os.PathLike)):
+            Path(output).write_bytes(image)
+        return FakeProcess(image)
+
+    return launch
+
+
 def test_preview_downscales_after_full_resolution_filters():
     with tempfile.TemporaryDirectory() as tmp:
         video = Path(tmp) / "source.mp4"
         video.write_bytes(b"fake")
-        proc = FakeProcess(PNG)
+        frame_path = Path(tmp) / "frame.png"
         payload = {"input_path": str(video), "source_width": 8000, "source_height": 4000,
-                   "video_duration": 1, "operations": []}
-        with patch.object(processor.subprocess, "Popen", return_value=proc) as popen:
+                   "video_duration": 1, "operations": [],
+                   "frame_output_path": str(frame_path)}
+        with patch.object(processor.subprocess, "Popen", side_effect=fake_popen(PNG)) as popen:
             result = processor.render_preview_frame(payload)
         assert result["ok"] is True, result
+        assert result["path"] == str(frame_path)
+        assert frame_path.is_file()
         assert result["width"] <= 1280 and result["height"] <= 1280
         cmd = popen.call_args.args[0]
         assert any("scale=" in arg and "1280" in arg for arg in cmd)
 
 
-def test_preview_rejects_excessive_image_before_base64():
+def test_preview_rejects_excessive_image_file():
     with tempfile.TemporaryDirectory() as tmp:
         video = Path(tmp) / "source.mp4"
         video.write_bytes(b"fake")
-        proc = FakeProcess(b"x" * (13 * 1024 * 1024))
+        frame_path = Path(tmp) / "frame.png"
         payload = {"input_path": str(video), "source_width": 640, "source_height": 480,
-                   "video_duration": 1, "operations": []}
-        with patch.object(processor.subprocess, "Popen", return_value=proc):
+                   "video_duration": 1, "operations": [],
+                   "frame_output_path": str(frame_path)}
+        with patch.object(
+            processor.subprocess, "Popen",
+            side_effect=fake_popen(b"x" * (13 * 1024 * 1024)),
+        ):
             result = processor.render_preview_frame(payload)
         assert result["ok"] is False
         assert "límite" in result["error"].lower(), result
-        assert proc.killed
+        assert not frame_path.exists()
 
 
 def test_preview_scales_after_operation_filter_graph():
     with tempfile.TemporaryDirectory() as tmp:
         video = Path(tmp) / "source.mp4"
         video.write_bytes(b"fake")
+        frame_path = Path(tmp) / "frame.png"
         payload = {"input_path": str(video), "source_width": 1920, "source_height": 1080,
-                   "video_duration": 1, "operations": [{"mode": "blur"}]}
+                   "video_duration": 1, "operations": [{"mode": "blur"}],
+                   "frame_output_path": str(frame_path)}
         with patch.object(filters, "build_filter_complex", return_value=(
             "[0:v]null[tmp0]", "[tmp0]", []
-        )), patch.object(processor.subprocess, "Popen", return_value=FakeProcess(PNG)) as popen:
+        )), patch.object(
+            processor.subprocess, "Popen", side_effect=fake_popen(PNG)
+        ) as popen:
             result = processor.render_preview_frame(payload)
         assert result["ok"] is True, result
+        assert frame_path.is_file()
         cmd = popen.call_args.args[0]
         assert cmd[cmd.index("-filter_complex") + 1].index("scale=") > len("[0:v]null[tmp0]")
         assert cmd[cmd.index("-map") + 1] == "[preview]"
@@ -107,7 +129,7 @@ def test_worker_rejects_oversized_stdin_before_parsing():
 
 if __name__ == "__main__":
     test_preview_downscales_after_full_resolution_filters()
-    test_preview_rejects_excessive_image_before_base64()
+    test_preview_rejects_excessive_image_file()
     test_preview_scales_after_operation_filter_graph()
     test_windows_commit_budget_caps_automatic_workers_but_not_override()
     test_worker_rejects_oversized_stdin_before_parsing()

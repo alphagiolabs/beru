@@ -126,6 +126,13 @@ def main():
             6,
         )
     )
+    yy, xx = np.mgrid[:480, :640]
+    wide = (45 + ((xx + yy // 2) % 12 < 3) * 95 + (yy % 8 < 2) * 35).astype(np.uint8)
+    noise = np.random.default_rng(53).integers(15, 235, wide.shape, dtype=np.uint8)
+    for name, pattern in (("woven-wide", wide), ("noise-wide", noise)):
+        cloth = np.repeat(pattern[..., None], 3, axis=2)
+        frames = np.stack([np.roll(cloth, n, axis=1) for n in range(24)])
+        cases.append((name, frames, {"x": 200, "y": 180, "w": 240, "h": 120}, 6))
     hidden = np.full((24, 112, 192, 3), 90, np.uint8)
     hidden[:, 46:58, 81:89] = [170, 40, 60]
     cases.append(("hidden-object", hidden, {"x": 76, "y": 40, "w": 18, "h": 24}, 6))

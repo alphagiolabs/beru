@@ -29,7 +29,9 @@ const RUNTIME_PROCESSOR_MODULES = new Set([
   "process_lifetime.py",
   "temporal_motion.py",
   "temporal_pipeline.py",
+  "inpaint_workspace.py",
   "spatial_inpaint.py",
+  "local_ai.py",
   "text_layout_helpers.py",
 ]);
 

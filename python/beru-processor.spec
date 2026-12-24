@@ -15,6 +15,8 @@ if not worker_policy_json.is_file():
 datas = [(str(project_root / "resources" / name), "resources") for name in (
     "encode-profiles.json", "composition-limits.json", "processing-limits.json", "worker-policy.json",
 )]
+datas += [(str(project_root / "resources" / "models" / name), "resources/models")
+          for name in ("migan.onnx", "MI-GAN-LICENSE.txt")]
 
 a = Analysis(
     ["processor.py"],
@@ -50,7 +52,11 @@ a = Analysis(
         "process_lifetime",
         "temporal_motion",
         "temporal_pipeline",
+        "inpaint_workspace",
         "spatial_inpaint",
+        "local_ai",
+        "onnxruntime",
+        "cv2",
         "color_validation",
         "datetime_stamp",
         "delogo_chains",

@@ -45,9 +45,9 @@ export async function previewFrames({ path, timestamps, processed = false }) {
           window.__beruPerfStore.getState().buildPreviewFrameJob(0, timestamp),
         )
       : await window.api.renderSourceFrame({ input_path: path, timestamp });
-    if (!result?.ok || !result.data_url) throw new Error(result?.error || "Preview failed");
+    if (!result?.ok || !result.path) throw new Error(result?.error || "Preview failed");
     const image = new Image();
-    image.src = result.data_url;
+    image.src = `beru://local/${encodeURIComponent(result.path)}?v=${encodeURIComponent(result.version ?? "")}`;
     await image.decode();
     if (!image.naturalWidth) throw new Error("Empty preview image");
     elapsedMs.push(performance.now() - started);

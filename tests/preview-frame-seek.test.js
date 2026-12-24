@@ -86,20 +86,26 @@ function decodeJpegToRgb(jpegB64) {
 
 function renderPreviewRgb(ts, operations) {
   const out = runPy(`
-import sys, json
+import base64, os, sys, tempfile
 sys.path.insert(0, r"${path.join(ROOT, "python")}")
 import processor, filters, media_probe, op_shared
 media_probe.FFMPEG = media_probe.find_ffmpeg()
 media_probe.FFPROBE = media_probe.find_ffprobe(media_probe.FFMPEG)
+fd, frame_path = tempfile.mkstemp(suffix=".png")
+os.close(fd)
 res = processor.render_preview_frame({
     "input_path": r"${videoPath}",
     "width": ${W}, "height": ${H},
     "timestamp": ${ts},
     "operations": ${JSON.stringify(operations)},
     "asset_roots": [r"${path.dirname(videoPath)}"],
+    "frame_output_path": frame_path,
 })
 assert res["ok"], res.get("error")
-print(res["data_url"].split(",", 1)[1])
+with open(res["path"], "rb") as handle:
+    data = handle.read()
+os.unlink(res["path"])
+print(base64.b64encode(data).decode())
 `);
   return decodeJpegToRgb(out);
 }
@@ -235,16 +241,25 @@ describe("preview frame seek parity (real ffmpeg, decoded pixels)", () => {
   it("uses the last frame when previewing at the video end", { timeout: 60000 }, () => {
     const output = JSON.parse(
       runPy(`
-import sys, json
+import base64, json, os, sys, tempfile
 sys.path.insert(0, r"${path.join(ROOT, "python")}")
 import processor, filters, media_probe, op_shared
 media_probe.FFMPEG = media_probe.find_ffmpeg()
 media_probe.FFPROBE = media_probe.find_ffprobe(media_probe.FFMPEG)
 payload = {"input_path": r"${videoPath}", "width": ${W}, "height": ${H}, "video_duration": ${DUR}, "frame_rate": ${FPS}, "operations": []}
+def frame(render, extra):
+    fd, out = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    result = render({**payload, **extra, "frame_output_path": out})
+    if result.get("ok"):
+        with open(result["path"], "rb") as handle:
+            result["png"] = base64.b64encode(handle.read()).decode()
+        os.unlink(result["path"])
+    return result
 result = {}
 for name, render in (("preview", processor.render_preview_frame), ("source", processor.render_source_frame)):
-    result[name] = [render({**payload, "timestamp": ts}) for ts in (${DUR - 1 / FPS}, ${DUR - 0.05}, ${DUR})]
-    result[name].append(render({**payload, "frame_rate": 0, "timestamp": ${DUR}}))
+    result[name] = [frame(render, {"timestamp": ts}) for ts in (${DUR - 1 / FPS}, ${DUR - 0.05}, ${DUR})]
+    result[name].append(frame(render, {"frame_rate": 0, "timestamp": ${DUR}}))
 print(json.dumps(result))
 `),
     );
@@ -257,11 +272,9 @@ print(json.dumps(result))
         undefined,
       ]);
       expect(frames.every((frame) => frame.ok)).toBe(true);
-      const lastFrame = decodeJpegToRgb(frames[0].data_url.split(",")[1]);
+      const lastFrame = decodeJpegToRgb(frames[0].png);
       for (const frame of frames.slice(1)) {
-        expect(meanAbsErr(decodeJpegToRgb(frame.data_url.split(",")[1]), lastFrame)).toBeLessThan(
-          4,
-        );
+        expect(meanAbsErr(decodeJpegToRgb(frame.png), lastFrame)).toBeLessThan(4);
       }
     }
 
@@ -300,30 +313,39 @@ print(json.dumps(result))
 
     const output = JSON.parse(
       runPy(`
-import json, sys
+import base64, json, os, sys, tempfile
 sys.path.insert(0, r"${path.join(ROOT, "python")}")
 import processor, filters, media_probe, op_shared
 media_probe.FFMPEG = media_probe.find_ffmpeg()
 media_probe.FFPROBE = media_probe.find_ffprobe(media_probe.FFMPEG)
 source = r"${source}"
 payload = {"input_path": source, "source_width": ${W}, "source_height": ${H}, "video_duration": 6, "frame_rate": ${FPS}, "operations": []}
+def frame(render, extra):
+    fd, out = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    result = render({**payload, **extra, "frame_output_path": out})
+    if result.get("ok"):
+        with open(result["path"], "rb") as handle:
+            result["png"] = base64.b64encode(handle.read()).decode()
+        os.unlink(result["path"])
+    return result
 result = {}
 for name, render in (("preview", processor.render_preview_frame), ("source", processor.render_source_frame)):
-    result[name] = [render({**payload, "timestamp": ts}) for ts in (${DUR - 1 / FPS}, 5.9)]
+    result[name] = [frame(render, {"timestamp": ts}) for ts in (${DUR - 1 / FPS}, 5.9)]
 payload["operations"] = ${JSON.stringify(fillOp(DUR - 1 / FPS, DUR))}
-result["filtered"] = [processor.render_preview_frame({**payload, "timestamp": ts}) for ts in (${DUR - 1 / FPS}, 5.9)]
+result["filtered"] = [frame(processor.render_preview_frame, {"timestamp": ts}) for ts in (${DUR - 1 / FPS}, 5.9)]
 print(json.dumps(result))
 `),
     );
 
     for (const frames of Object.values(output)) {
       expect(frames.map((frame) => frame.error)).toEqual([undefined, undefined]);
-      const lastFrame = decodeJpegToRgb(frames[0].data_url.split(",")[1]);
-      const audioTailFrame = decodeJpegToRgb(frames[1].data_url.split(",")[1]);
+      const lastFrame = decodeJpegToRgb(frames[0].png);
+      const audioTailFrame = decodeJpegToRgb(frames[1].png);
       expect(meanAbsErr(audioTailFrame, lastFrame)).toBeLessThan(4);
     }
-    const filtered = decodeJpegToRgb(output.filtered[0].data_url.split(",")[1]);
-    const unfiltered = decodeJpegToRgb(output.preview[0].data_url.split(",")[1]);
+    const filtered = decodeJpegToRgb(output.filtered[0].png);
+    const unfiltered = decodeJpegToRgb(output.preview[0].png);
     expect(regionMeanAbsErr(filtered, unfiltered, ...FILL_BOX)).toBeGreaterThan(20);
   });
 });

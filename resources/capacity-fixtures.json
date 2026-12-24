@@ -1,0 +1,176 @@
+{
+  "version": 1,
+  "description": "Shared capacity decisions validated by main/workerPolicy.js and python/capacity.py. Job operations use the renderer compact summary: capacity fields for delogo temporal/inpaint/ai (m, r=[x,y,w,h], f=feather, q=temporal radius) and 0 for any other Operation, preserving adjacency groups.",
+  "cases": [
+    {
+      "name": "software-hd",
+      "hwEncoder": null,
+      "mode": "balanced",
+      "jobCount": 8,
+      "cpus": 8,
+      "availableRamMb": 8192,
+      "hasVideoFilters": false,
+      "encodeProfile": "balanced",
+      "jobs": [
+        {
+          "videoCodec": "h264",
+          "pixFmt": "yuv420p",
+          "sourceWidth": 1920,
+          "sourceHeight": 1080,
+          "operations": []
+        }
+      ],
+      "expected": { "jobRamMb": [768], "workers": 6, "reason": "cpu_balanced" }
+    },
+    {
+      "name": "nvenc-4k-quality",
+      "hwEncoder": "h264_nvenc",
+      "mode": "balanced",
+      "jobCount": 8,
+      "cpus": 8,
+      "availableRamMb": 4096,
+      "hasVideoFilters": true,
+      "encodeProfile": "quality",
+      "jobs": [
+        {
+          "videoCodec": "hevc",
+          "pixFmt": "yuv420p10le",
+          "sourceWidth": 3840,
+          "sourceHeight": 2160,
+          "operations": []
+        }
+      ],
+      "expected": { "jobRamMb": [1800], "workers": 1, "reason": "gpu_balanced" }
+    },
+    {
+      "name": "inpaint-hd",
+      "hwEncoder": null,
+      "mode": "balanced",
+      "jobCount": 4,
+      "cpus": 8,
+      "availableRamMb": 8192,
+      "hasVideoFilters": true,
+      "encodeProfile": "balanced",
+      "jobs": [
+        {
+          "videoCodec": "h264",
+          "pixFmt": "yuv420p",
+          "sourceWidth": 1920,
+          "sourceHeight": 1080,
+          "operations": [{ "m": "inpaint", "r": [0.1, 0.1, 0.3, 0.2], "f": 6, "q": 3 }]
+        }
+      ],
+      "expected": { "jobRamMb": [1324], "workers": 4, "reason": "cpu_balanced" }
+    },
+    {
+      "name": "ai-sequential",
+      "hwEncoder": "h264_nvenc",
+      "mode": "balanced",
+      "jobCount": 4,
+      "cpus": 8,
+      "availableRamMb": 4096,
+      "hasVideoFilters": true,
+      "encodeProfile": "balanced",
+      "jobs": [
+        {
+          "videoCodec": "h264",
+          "pixFmt": "yuv420p",
+          "sourceWidth": 1920,
+          "sourceHeight": 1080,
+          "operations": [
+            { "m": "ai", "r": [0.1, 0.1, 0.3, 0.2], "f": 6, "q": 3 },
+            { "m": "ai", "r": [0.1, 0.1, 0.3, 0.2], "f": 6, "q": 3 }
+          ]
+        }
+      ],
+      "expected": { "jobRamMb": [986], "workers": 3, "reason": "gpu_balanced" }
+    },
+    {
+      "name": "temporal-groups",
+      "hwEncoder": null,
+      "mode": "balanced",
+      "jobCount": 2,
+      "cpus": 8,
+      "availableRamMb": 16384,
+      "hasVideoFilters": true,
+      "encodeProfile": "balanced",
+      "jobs": [
+        {
+          "videoCodec": "h264",
+          "pixFmt": "yuv420p",
+          "sourceWidth": 1920,
+          "sourceHeight": 1080,
+          "operations": [
+            { "m": "temporal", "r": [0.1, 0.1, 0.2, 0.1], "f": 6, "q": 5 },
+            0,
+            { "m": "temporal", "r": [0.1, 0.1, 0.2, 0.1], "f": 6, "q": 5 }
+          ]
+        }
+      ],
+      "expected": { "jobRamMb": [1173], "workers": 2, "reason": "cpu_balanced" }
+    },
+    {
+      "name": "temporal-adjacent",
+      "hwEncoder": null,
+      "mode": "balanced",
+      "jobCount": 2,
+      "cpus": 8,
+      "availableRamMb": 16384,
+      "hasVideoFilters": true,
+      "encodeProfile": "balanced",
+      "jobs": [
+        {
+          "videoCodec": "h264",
+          "pixFmt": "yuv420p",
+          "sourceWidth": 1920,
+          "sourceHeight": 1080,
+          "operations": [
+            { "m": "temporal", "r": [0.1, 0.1, 0.2, 0.1], "f": 6, "q": 5 },
+            { "m": "temporal", "r": [0.1, 0.1, 0.2, 0.1], "f": 6, "q": 5 }
+          ]
+        }
+      ],
+      "expected": { "jobRamMb": [1194], "workers": 2, "reason": "cpu_balanced" }
+    },
+    {
+      "name": "conservative-nvenc",
+      "hwEncoder": "h264_nvenc",
+      "mode": "conservative",
+      "jobCount": 8,
+      "cpus": 8,
+      "availableRamMb": 16384,
+      "hasVideoFilters": false,
+      "encodeProfile": "balanced",
+      "jobs": [
+        {
+          "videoCodec": "h264",
+          "pixFmt": "yuv420p",
+          "sourceWidth": 1280,
+          "sourceHeight": 720,
+          "operations": []
+        }
+      ],
+      "expected": { "jobRamMb": [256], "workers": 2, "reason": "gpu_conservative" }
+    },
+    {
+      "name": "low-ram",
+      "hwEncoder": "h264_nvenc",
+      "mode": "balanced",
+      "jobCount": 8,
+      "cpus": 8,
+      "availableRamMb": 1024,
+      "hasVideoFilters": false,
+      "encodeProfile": "balanced",
+      "jobs": [
+        {
+          "videoCodec": "h264",
+          "pixFmt": "yuv420p",
+          "sourceWidth": 1280,
+          "sourceHeight": 720,
+          "operations": []
+        }
+      ],
+      "expected": { "jobRamMb": [256], "workers": 3, "reason": "gpu_balanced" }
+    }
+  ]
+}

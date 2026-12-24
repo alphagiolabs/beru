@@ -35,6 +35,14 @@ beforeEach(() => {
 });
 
 describe("Batch Export / Excel coherent transitions", () => {
+  it("rebuilds a former ID column after editing it as linked text", () => {
+    get().updateExcelMapping({ idColumn: "next", columns: { r1: "old" } });
+    get().updateOperation(0, 0, { text: "a" }, { recordHistory: false });
+    expect(get().excelRows[1].old).toBe("a");
+    get().updateExcelMapping({ idColumn: "old", columns: { r1: "TEXT_1" } });
+    expect(get().excelMatchStatus[0]).toBe("duplicate");
+  });
+
   it("publishes a mapping change together with its index, matches and overlay", () => {
     const states = observe(() =>
       get().updateExcelMapping({ idColumn: "next", columns: { r1: "TEXT_1" } }),

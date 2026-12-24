@@ -3,6 +3,8 @@ import { buildLogoPreviewJob } from "../../utils/delogo-ops";
 import { isRegionUsable } from "../../utils/video-utils";
 import { clipTimeline } from "../../../shared/clip-timeline.js";
 import { createPreviewRequests } from "../../utils/preview-requests.js";
+import { beruLocalUrl } from "../../utils/beru-url.js";
+import { storeErrorText } from "../../utils/store-errors.js";
 import {
   createJobSignatureCache,
   jobInputEntriesEqual,
@@ -270,15 +272,15 @@ export function createExactPreview({ videoRef, onChange, t }) {
         if (!request.isCurrent()) return;
         artifact = false;
       }
-      if (result?.ok && result.data_url) {
+      if (result?.ok && result.path) {
         renderedSignature = sig;
         publish({
-          url: result.data_url,
+          url: beruLocalUrl(result.path, result.version),
           artifact,
           stale: false,
           compareMode: prefersLive(live) ? state.compareMode : "ffmpeg",
         });
-      } else if (!result?.cancelled) fail(result?.error || t("logo.renderError"));
+      } else if (!result?.cancelled) fail(storeErrorText(t, result, "logo.renderError"));
     } catch (error) {
       if (request.isCurrent()) fail(error.message || t("logo.renderError"));
     } finally {

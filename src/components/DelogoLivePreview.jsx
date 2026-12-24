@@ -395,7 +395,9 @@ export default function DelogoLivePreview({ videoRef, operation = null }) {
   const draftStartTime = useEditorStore((s) => s.tempStart);
   const draftEndTime = useEditorStore((s) => s.tempEnd);
   const currentRegion = operation?.region ?? draftRegion;
-  const delogoMethod = operation?.delogoMethod ?? draftMethod;
+  const selectedMethod = operation?.delogoMethod ?? draftMethod;
+  // Neural inference runs in the processor for exact previews and exports.
+  const delogoMethod = selectedMethod === "ai" ? "inpaint" : selectedMethod;
   const blurStrength = operation?.blurStrength ?? draftBlurStrength;
   const feather = Math.max(
     0,

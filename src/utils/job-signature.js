@@ -1,3 +1,4 @@
+import { editingSnapshot } from "./editing-signature.js";
 import { jobInputs } from "./export-pipeline.js";
 
 function normalizeJobTimestamp(value) {
@@ -12,7 +13,7 @@ export function stampJobTimestamp(job, timestamp) {
 export function previewJobInputSnapshot(state, videoIdx, draft) {
   return [
     videoIdx,
-    state.queue[videoIdx],
+    editingSnapshot(state.queue[videoIdx]),
     ...jobInputs(state, videoIdx),
     draft,
     state.previewCycle,

@@ -1,4 +1,4 @@
-import base64
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -28,10 +28,13 @@ def test_preview_preserves_high_depth(folder):
     expected = run("-i", source, "-frames:v", "1", "-pix_fmt", "rgb48be",
                    "-f", "rawvideo", "pipe:1")
     for render in (render_preview_frame, render_source_frame):
-        result = render(payload)
+        fd, frame_path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        result = render({**payload, "frame_output_path": frame_path})
         assert result["ok"], result
-        assert result["data_url"].startswith("data:image/png;base64,"), "Lossy image transport"
-        image = base64.b64decode(result["data_url"].split(",", 1)[1])
+        assert result["path"] == frame_path, result
+        image = Path(frame_path).read_bytes()
+        os.unlink(frame_path)
         assert image[24] == 16, "Native precision was quantized to eight bits"
         actual = run("-f", "image2pipe", "-i", "pipe:0", "-pix_fmt", "rgb48be",
                      "-f", "rawvideo", "pipe:1", data=image)
@@ -43,11 +46,14 @@ def test_preview_reports_actual_crop_size(folder):
     run("-y", "-f", "lavfi", "-i", "testsrc2=s=160x120:r=1",
         "-frames:v", "1", "-c:v", "ffv1", source)
     op = {"mode": "crop", "region": {"x": 20, "y": 20, "w": 80, "h": 60}}
+    fd, frame_path = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
     result = render_preview_frame({"input_path": str(source), "timestamp": 0,
-                                   "operations": [op]})
+                                   "operations": [op], "frame_output_path": frame_path})
     assert result["ok"], result
     assert (result["width"], result["height"]) == (80, 60), result
-    image = base64.b64decode(result["data_url"].split(",", 1)[1])
+    image = Path(frame_path).read_bytes()
+    os.unlink(frame_path)
     actual = run("-f", "image2pipe", "-i", "pipe:0", "-pix_fmt", "rgb48be",
                  "-f", "rawvideo", "pipe:1", data=image)
     expected = run("-i", source, "-vf", "crop=80:60:20:20", "-pix_fmt", "rgb48be",

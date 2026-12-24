@@ -5,6 +5,7 @@ import {
   FlipHorizontal2,
   Grid3x3,
   Sparkles,
+  Cpu,
   Droplet,
   PaintBucket,
 } from "lucide-react";
@@ -23,6 +24,7 @@ const DELOGO_ICONS = {
   mirror: FlipHorizontal2,
   mosaic: Grid3x3,
   inpaint: Sparkles,
+  ai: Cpu,
   blur: Droplet,
   fill: PaintBucket,
 };

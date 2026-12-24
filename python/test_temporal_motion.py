@@ -1,9 +1,11 @@
 import base64
 import json
+import os
 import subprocess
 import tempfile
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +15,7 @@ import media_probe
 from batch_context import BatchContext
 from filters import build_filter_complex
 from temporal_pipeline import TemporalPatchResolver, extra_media_input_args
+from temporal_motion import compensated_frames
 
 FFMPEG = media_probe.find_ffmpeg()
 FFPROBE = media_probe.find_ffprobe(FFMPEG)
@@ -27,6 +30,17 @@ OP = {
     "edge_feather": 0,
     "region": BOX,
 }
+
+
+def _preview_image(render, payload):
+    fd, path = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    result = render({**payload, "frame_output_path": path})
+    assert result["ok"], result
+    with open(result["path"], "rb") as handle:
+        data = handle.read()
+    os.unlink(result["path"])
+    return data
 
 
 def run(*args, data=None):
@@ -149,11 +163,10 @@ def test_motion_cuts_and_preview(folder):
         output[:, :, outside], native[:, :, outside]
     ), "Temporal altered pixels outside the mask"
     for index in (0, 8, 10, 11, 16, 20):
-        result = processor.render_preview_frame(
-            {"input_path": str(src), "timestamp": index / FPS, "operations": [OP]}
+        image = _preview_image(
+            processor.render_preview_frame,
+            {"input_path": str(src), "timestamp": index / FPS, "operations": [OP]},
         )
-        assert result["ok"], result
-        image = base64.b64decode(result["data_url"].split(",", 1)[1])
         preview = decode(None, data=image)[0]
         difference = float(np.abs(preview.astype(float) - actual[index]).mean())
         assert difference < 1, ("preview/export misalignment", index, difference)
@@ -192,11 +205,10 @@ def test_bounded_interval(folder):
         assert int(frames) <= 9 + 2 * radius, "Prepared frames outside the required interval"
         rgb = decode(bounded_path)
         for index in (13, 17, 21):
-            result = processor.render_preview_frame({
-                "input_path": str(src), "timestamp": index / FPS, "operations": [window_op],
-            })
-            assert result["ok"], result
-            image = base64.b64decode(result["data_url"].split(",", 1)[1])
+            image = _preview_image(
+                processor.render_preview_frame,
+                {"input_path": str(src), "timestamp": index / FPS, "operations": [window_op]},
+            )
             preview = decode(None, data=image)[0]
             assert np.abs(preview.astype(float) - rgb[index]).mean() < 1, "Bounded preview/export misalignment"
 
@@ -318,6 +330,70 @@ def test_high_depth_and_actual_job(folder):
     assert abs(float(metadata["format"]["duration"]) - 0.6) < 0.09
 
 
+def test_similar_luma_cannot_hide_a_color_cut():
+    rng = np.random.default_rng(5)
+    values = rng.integers(50, 180, (84, 160, 1), dtype=np.uint8)
+    source = np.repeat(values, 3, axis=2)
+    # A color change with almost the same luminance fools grayscale matching.
+    next_scene = (source[:, 8:].astype(int) + [47, -24, 0]).astype(np.uint8)
+    clean = source[:, :152]
+    masked, donor = clean.copy(), next_scene.copy()
+    masked[34:56, 64:72] = donor[34:56, 64:72] = 255
+    frames = [(masked, clean), (donor, next_scene)]
+    output = next(compensated_frames(frames, (64, 34, 8, 22), 1, guard=0))
+    assert np.array_equal(output, clean), "Colors from the next scene leaked into the patch"
+
+
+def test_precise_reference_preserves_detail():
+    wide = np.random.default_rng(18).integers(10, 230, (92, 180, 3), dtype=np.uint8)
+    frames = []
+    for shift, exposure in ((0, 0), (8, 0), (16, 6)):
+        clean = wide[:, shift:shift + 152] + exposure
+        marked = clean.copy()
+        marked[34:60, 68:76] = 255
+        frames.append((marked, np.zeros_like(marked)))
+    restored = next(compensated_frames(frames, (68, 34, 8, 26), 2, guard=0))
+    assert np.array_equal(restored[34:60, 68:76], wide[34:60, 68:76])
+
+
+def test_fractional_pan_uses_only_clean_samples():
+    rng = np.random.default_rng(203)
+    wide = rng.integers(20, 230, (98, 164, 3), dtype=np.uint16) * 257
+    # Band-limited detail with a known quarter-pixel horizontal and half-pixel vertical pan.
+    smooth = sum(wide[j:j + 96, i:i + 162].astype(float) for j in range(3) for i in range(3)) / 9
+    source = np.rint(smooth).astype(np.uint16)
+    first = source[:94, :152]
+    target = np.rint(
+        0.375 * smooth[:94, 8:160] + 0.125 * smooth[:94, 9:161]
+        + 0.375 * smooth[1:95, 8:160] + 0.125 * smooth[1:95, 9:161]
+    ).astype(np.uint16)
+    core = np.s_[34:60, 68:76]
+    for color in (0, 65535):
+        frames = []
+        for clean in (target, first):
+            marked = clean.copy()
+            marked[core] = color
+            frames.append((marked, np.zeros_like(marked)))
+        restored = next(compensated_frames(frames, (68, 34, 8, 26), 1, guard=0))
+        error = np.abs(restored[core].astype(float) - target[core]) / 257
+        assert error.mean() < 0.1, error.mean()
+
+
+def test_verified_frames_release_unused_originals():
+    originals = []
+
+    def verified():
+        for index in range(8):
+            original = np.zeros((64, 64, 3), dtype=np.uint16)
+            originals.append(weakref.ref(original))
+            yield original, np.full_like(original, index), True
+
+    frames = compensated_frames(verified(), (20, 20, 12, 12), 3)
+    for index, frame in enumerate(frames):
+        assert np.all(frame == index)
+        assert all(ref() is None for ref in originals[:-1]), "Verified frames cannot donate pixels"
+
+
 def test_cancellation_during_preparation(folder):
     _, marked = texture()
     src = source(folder, "cancel-source", marked)
@@ -349,6 +425,10 @@ def test_cancellation_during_preparation(folder):
 
 
 if __name__ == "__main__":
+    test_similar_luma_cannot_hide_a_color_cut()
+    test_precise_reference_preserves_detail()
+    test_fractional_pan_uses_only_clean_samples()
+    test_verified_frames_release_unused_originals()
     with tempfile.TemporaryDirectory(prefix="beru-motion-test-") as directory:
         root = Path(directory)
         test_motion_cuts_and_preview(root)
