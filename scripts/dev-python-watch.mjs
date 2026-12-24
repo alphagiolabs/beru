@@ -13,6 +13,7 @@ const RUNTIME_PROCESSOR_MODULES = new Set([
   "batch_errors.py",
   "capacity.py",
   "color_validation.py",
+  "datetime_stamp.py",
   "delogo_chains.py",
   "encode_args.py",
   "encode_profiles.py",
