@@ -8,9 +8,13 @@ const pythonDir = path.join(process.cwd(), "python");
 const processorPath = path.join(pythonDir, "processor.py");
 
 describe("shouldRestartElectronForPythonChange", () => {
-  it("covers every local import used by processor.py", () => {
-    const localImports = extractLocalImports(fs.readFileSync(processorPath, "utf-8"));
-    const missing = localImports.filter(
+  it("covers direct and transitive local imports used by processor.py", () => {
+    const localImports = new Set(extractLocalImports(fs.readFileSync(processorPath, "utf-8")));
+    for (const mod of localImports) {
+      const source = fs.readFileSync(path.join(pythonDir, mod + ".py"), "utf-8");
+      for (const dependency of extractLocalImports(source)) localImports.add(dependency);
+    }
+    const missing = [...localImports].filter(
       (mod) => !shouldRestartElectronForPythonChange(`${mod}.py`),
     );
     expect(missing, `dev-python-watch allowlist missing: ${missing.join(", ")}`).toEqual([]);

@@ -52,7 +52,11 @@ it("seeks the selected output cycle and discards the old artifact after a speed 
           finish = resolve;
         }),
     ),
-    renderPreviewFrame: vi.fn(async () => ({ ok: true, data_url: "CURRENT" })),
+    renderPreviewFrame: vi.fn(async () => ({
+      ok: true,
+      path: "C:/frames/CURRENT.png",
+      version: "1-1",
+    })),
   };
   let visible;
   preview = createExactPreview({
@@ -67,13 +71,13 @@ it("seeks the selected output cycle and discards the old artifact after a speed 
     expect.objectContaining({ input_path: "C:/out.mp4", timestamp: 8 }),
   );
   useEditorStore.getState().setVideoTiming({ rate: 1 });
-  finish({ ok: true, data_url: "OBSOLETE" });
+  finish({ ok: true, path: "C:/frames/OBSOLETE.png", version: "1-1" });
   await Promise.resolve();
   await Promise.resolve();
-  expect(visible.url).not.toBe("OBSOLETE");
+  expect(visible.url ?? "").not.toContain("OBSOLETE");
   await vi.advanceTimersByTimeAsync(500);
   expect(window.api.renderPreviewFrame).toHaveBeenCalledWith(
     expect.objectContaining({ timestamp: 6, playback_rate: 1, repeat_count: 3 }),
   );
-  expect(visible.url).toBe("CURRENT");
+  expect(visible.url).toContain("CURRENT");
 });

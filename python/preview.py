@@ -1,6 +1,5 @@
 """Single-frame previews with injectable binary paths, probes and filter builders."""
 
-import base64
 import json
 import math
 import os
@@ -49,6 +48,8 @@ def _preview_temporal_radius(operations):
             radius += _coerce_int(op.get("temporal_radius"), 3, 1, 15)
         elif method == "inpaint":
             radius += 3
+        elif method == "ai":
+            radius += 1
     return radius
 
 
@@ -88,37 +89,40 @@ def _shift_op_time_bounds(op, offset):
     return out
 
 
-def _run_preview_image_cmd(cmd, timestamp):
-    """Run a single-frame PNG command with bounded pipes; return the payload dict."""
+def _remove_preview_file(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _run_preview_image_cmd(cmd, timestamp, output_path):
+    """Run a single-frame PNG command that writes output_path; return the payload dict."""
+    _remove_preview_file(output_path)
     proc = None
-    output = {}
+    stderr = {}
 
     def read_limited(stream, key, limit):
         try:
-            output[key] = stream.read(limit + 1)
-            if len(output[key]) > limit:
+            data = stream.read(limit + 1)
+            stderr[key] = data
+            if len(data) > limit:
                 try:
                     proc.kill()
                 except OSError:
                     pass
         except Exception as exc:
-            output[f"{key}_error"] = str(exc)
+            stderr[f"{key}_error"] = str(exc)
 
     try:
         proc = subprocess.Popen(
-            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
-        readers = [
-            threading.Thread(
-                target=read_limited, args=(proc.stdout, "stdout", PREVIEW_MAX_IMAGE_BYTES), daemon=True,
-            ),
-            threading.Thread(
-                target=read_limited, args=(proc.stderr, "stderr", PREVIEW_MAX_STDERR_BYTES), daemon=True,
-            ),
-        ]
-        for reader in readers:
-            reader.start()
+        reader = threading.Thread(
+            target=read_limited, args=(proc.stderr, "stderr", PREVIEW_MAX_STDERR_BYTES), daemon=True,
+        )
+        reader.start()
         try:
             code = proc.wait(timeout=45)
         except subprocess.TimeoutExpired:
@@ -127,10 +131,10 @@ def _run_preview_image_cmd(cmd, timestamp):
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 pass
+            _remove_preview_file(output_path)
             return {"ok": False, "error": "Timeout al renderizar el frame"}
         finally:
-            for reader in readers:
-                reader.join(timeout=2)
+            reader.join(timeout=2)
     except Exception as exc:
         if proc is not None and proc.poll() is None:
             proc.kill()
@@ -138,47 +142,67 @@ def _run_preview_image_cmd(cmd, timestamp):
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 pass
+        _remove_preview_file(output_path)
         return {"ok": False, "error": str(exc)}
     finally:
         if proc is not None:
-            proc.stdout.close()
             proc.stderr.close()
 
-    if len(output.get("stdout", b"")) > PREVIEW_MAX_IMAGE_BYTES:
-        return {"ok": False, "error": "El frame de preview supera el límite de tamaño"}
-    if len(output.get("stderr", b"")) > PREVIEW_MAX_STDERR_BYTES:
+    if len(stderr.get("stderr", b"")) > PREVIEW_MAX_STDERR_BYTES:
+        _remove_preview_file(output_path)
         return {"ok": False, "error": "La salida de FFmpeg supera el límite de tamaño"}
-    if "stdout_error" in output or "stderr_error" in output:
+    if "stderr_error" in stderr:
+        _remove_preview_file(output_path)
         return {"ok": False, "error": "No se pudo leer la salida de FFmpeg"}
     if code != 0:
-        err = output.get("stderr", b"").decode("utf-8", errors="replace").strip()
+        err = stderr.get("stderr", b"").decode("utf-8", errors="replace").strip()
+        _remove_preview_file(output_path)
         return {"ok": False, "error": err or f"FFmpeg exited with code {code}"}
 
-    buf = output.get("stdout", b"")
-    if len(buf) < 64:
+    try:
+        stat = os.stat(output_path)
+    except OSError:
         return {"ok": False, "error": "FFmpeg no produjo imagen"}
+    if stat.st_size < 64:
+        _remove_preview_file(output_path)
+        return {"ok": False, "error": "FFmpeg no produjo imagen"}
+    if stat.st_size > PREVIEW_MAX_IMAGE_BYTES:
+        _remove_preview_file(output_path)
+        return {"ok": False, "error": "El frame de preview supera el límite de tamaño"}
 
-    if not buf.startswith(b"\x89PNG\r\n\x1a\n") or buf[12:16] != b"IHDR":
+    try:
+        with open(output_path, "rb") as handle:
+            header = handle.read(24)
+    except OSError:
+        _remove_preview_file(output_path)
         return {"ok": False, "error": "FFmpeg no produjo un PNG válido"}
-    output_w = int.from_bytes(buf[16:20], "big")
-    output_h = int.from_bytes(buf[20:24], "big")
+    if len(header) < 24 or not header.startswith(b"\x89PNG\r\n\x1a\n") or header[12:16] != b"IHDR":
+        _remove_preview_file(output_path)
+        return {"ok": False, "error": "FFmpeg no produjo un PNG válido"}
+    output_w = int.from_bytes(header[16:20], "big")
+    output_h = int.from_bytes(header[20:24], "big")
     if not (0 < output_w <= PREVIEW_MAX_DIMENSION and 0 < output_h <= PREVIEW_MAX_DIMENSION):
+        _remove_preview_file(output_path)
         return {"ok": False, "error": "El frame de preview tiene dimensiones inválidas"}
 
-    data_url = "data:image/png;base64," + base64.b64encode(buf).decode("ascii")
     return {
         "ok": True,
-        "data_url": data_url,
+        "path": output_path,
+        "stat": {
+            "size": stat.st_size,
+            "mtimeMs": stat.st_mtime * 1000.0,
+            "ctimeMs": stat.st_ctime * 1000.0,
+        },
         "width": output_w,
         "height": output_h,
         "timestamp": timestamp,
     }
 
 
-def _run_preview_with_end_fallback(make_command, info, input_path, timestamp, *,
+def _run_preview_with_end_fallback(make_command, info, input_path, timestamp, output_path, *,
                                    probe_fn=None):
     probe = probe_fn or media_probe.ffprobe
-    result = _run_preview_image_cmd(make_command(timestamp), timestamp)
+    result = _run_preview_image_cmd(make_command(timestamp), timestamp, output_path)
     if result.get("error") != "FFmpeg no produjo imagen" or timestamp <= 0:
         return result
 
@@ -197,7 +221,9 @@ def _run_preview_with_end_fallback(make_command, info, input_path, timestamp, *,
         if rounded in attempted:
             continue
         attempted.add(rounded)
-        result = _run_preview_image_cmd(make_command(sample_timestamp), timestamp)
+        result = _run_preview_image_cmd(
+            make_command(sample_timestamp), timestamp, output_path
+        )
         if result.get("error") != "FFmpeg no produjo imagen" or sample_timestamp == 0:
             return result
 
@@ -236,7 +262,7 @@ def _render_frame(payload, *, source_only, ffmpeg_path=None, probe_fn=None,
                   info_fn=None, filter_fn=None, temporal_directory=None):
     """Render one frame: filtered preview or raw source decode.
 
-    Returns a dict: {ok, data_url?, error?, width?, height?, timestamp?}
+    Returns a dict: {ok, path?, stat?, error?, width?, height?, timestamp?}
     """
     ffmpeg_path = ffmpeg_path or media_probe.FFMPEG
     probe_fn = probe_fn or media_probe.ffprobe
@@ -261,6 +287,9 @@ def _render_frame(payload, *, source_only, ffmpeg_path=None, probe_fn=None,
     vh = int(payload.get("source_height") or payload.get("height") or info.get("height") or 0)
     if vw <= 0 or vh <= 0:
         return {"ok": False, "error": "No se pudo leer la resolución del video"}
+    output_path = payload.get("frame_output_path")
+    if not isinstance(output_path, str) or not output_path.strip():
+        return {"ok": False, "error": "Falta la ruta de salida del frame"}
 
     if source_only:
         def make_source_command(sample_timestamp):
@@ -270,12 +299,12 @@ def _render_frame(payload, *, source_only, ffmpeg_path=None, probe_fn=None,
                 "-i", input_path,
                 "-map", "0:v:0",
                 "-vf", _preview_scale_filter(),
-                "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png",
-                "-pix_fmt", "rgb48be", "-compression_level", "3", "-",
+                "-frames:v", "1", "-pix_fmt", "rgb48be", "-compression_level", "3",
+                "-vcodec", "png", output_path,
             ]
 
         return _run_preview_with_end_fallback(
-            make_source_command, info, input_path, timestamp,
+            make_source_command, info, input_path, timestamp, output_path,
             probe_fn=probe_fn,
         )
 
@@ -286,7 +315,10 @@ def _render_frame(payload, *, source_only, ffmpeg_path=None, probe_fn=None,
     frame_rate = float(info.get("frame_rate") or 0)
     if frame_rate <= 0 and _preview_temporal_radius(operations):
         frame_rate = float(probe_fn(input_path).get("frame_rate") or 0)
-    preparation_deadline = time.monotonic() + 25
+    # The Electron worker allows 60s in total. Leave time for the final PNG.
+    has_ai = any(op.get("mode") == "delogo" and op.get("delogo_method") == "ai"
+                 for op in operations)
+    preparation_deadline = time.monotonic() + (40 if has_ai else 25)
 
     def make_command(sample_timestamp):
         seek = _preview_seek_seconds(sample_timestamp, operations, frame_rate)
@@ -294,12 +326,20 @@ def _render_frame(payload, *, source_only, ffmpeg_path=None, probe_fn=None,
         if radius and frame_rate > 0:
             seek = math.floor(seek * frame_rate + 1e-6) / frame_rate
         target_rel = sample_timestamp - seek
+        if radius and frame_rate > 0:
+            # A frame at 4/12 s can be stamped 0.333 s in a millisecond time base.
+            # Match the rounded input seek and tolerate half a tick at frame boundaries.
+            frame = sample_timestamp * frame_rate
+            if abs(frame - round(frame)) < 1e-5:
+                target_rel = max(0.0, sample_timestamp - round(seek, 3) - 0.0005)
         graph_ops = [shift_clock_epoch(_shift_op_time_bounds(op, seek), seek) for op in operations]
         temporal_kwargs = {}
         if radius:
             temporal_kwargs["temporal_resolver"] = TemporalPatchResolver(
                 input_path, temporal_directory, ffmpeg_path, frame_rate,
                 source_format=info.get("pix_fmt"), seek=seek,
+                # Chained temporal effects need the reconstructed neighbors too.
+                preview_time=round(target_rel, 6) if radius == 1 else None,
                 frame_limit=math.ceil(target_rel * (frame_rate or 25)) + radius + 3,
                 timeout=max(0.1, preparation_deadline - time.monotonic()),
             )
@@ -327,10 +367,10 @@ def _render_frame(payload, *, source_only, ffmpeg_path=None, probe_fn=None,
             ]
         else:
             cmd += ["-map", "0:v:0", "-vf", f"{pick_target},{preview_scale}"]
-        cmd += ["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png",
-                "-pix_fmt", "rgb48be", "-compression_level", "3", "-"]
+        cmd += ["-frames:v", "1", "-pix_fmt", "rgb48be", "-compression_level", "3",
+                "-vcodec", "png", output_path]
         return cmd
 
     return _run_preview_with_end_fallback(
-        make_command, info, input_path, timestamp, probe_fn=probe_fn,
+        make_command, info, input_path, timestamp, output_path, probe_fn=probe_fn,
     )

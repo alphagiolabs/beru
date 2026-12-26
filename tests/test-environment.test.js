@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { createTestEnvironment } from "../scripts/test-environment.mjs";
 import { describeIfPython } from "./helpers/python.js";
 
-it("isolates child-process fixtures and cleans only its own execution", () => {
+it("isolates child-process fixtures and cleans only its own execution", async () => {
   const first = createTestEnvironment();
   const second = createTestEnvironment();
   const siblingFile = path.join(second.directory, "keep.txt");
@@ -30,12 +30,12 @@ fs.writeFileSync(path.join(process.env.BERU_LOG_DIR, 'processor.log'), 'child lo
       "child log",
     );
 
-    first.cleanup();
+    await first.cleanup();
     expect(existsSync(first.directory)).toBe(false);
     expect(readFileSync(siblingFile, "utf8")).toBe("another execution");
   } finally {
-    first.cleanup();
-    second.cleanup();
+    await first.cleanup();
+    await second.cleanup();
   }
 });
 
@@ -61,14 +61,14 @@ with log.open('w') as handle:
     try {
       await once(child.stdout, "data");
       child.stdin.end("release\n");
-      environment.cleanup();
+      await environment.cleanup();
       expect(existsSync(environment.directory)).toBe(false);
       const [code] = await exited;
       expect(code).toBe(0);
     } finally {
       child.kill();
       await exited;
-      environment.cleanup();
+      await environment.cleanup();
     }
   });
 });

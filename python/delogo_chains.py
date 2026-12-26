@@ -317,7 +317,7 @@ def _build_delogo_chain(op, prev_label, idx, video_w, video_h, img_input_index=N
     s = f"d{idx}"
     reference_guard = 0
 
-    if method in {"temporal", "inpaint"} and temporal_patch is not None and img_input_index is not None:
+    if method in {"temporal", "inpaint", "ai"} and temporal_patch is not None and img_input_index is not None:
         patch = temporal_patch
         input_idx = img_input_index(patch.path)
         steps = "".join(f"{shift:+.8f}*gte(N\\,{frame})" for frame, shift in patch.steps)
@@ -330,7 +330,7 @@ def _build_delogo_chain(op, prev_label, idx, video_w, video_h, img_input_index=N
             feather=feather, enable_clause=enable_clause, pixel_format=source_pix_fmt,
         )
 
-    if method == "temporal":
+    if method in {"temporal", "ai"}:
         method = "inpaint"
         reference_guard = 2
 

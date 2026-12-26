@@ -35,17 +35,25 @@ afterEach(() => {
 });
 
 describe("preview worker protocol limits", () => {
-  it("delivers a high-depth PNG response larger than the former JPEG budget", async () => {
+  it("delivers the frame artifact metadata response", async () => {
     const proc = fakeWorker();
     spawn.mockReturnValueOnce(proc);
-    const request = renderPreviewFrame({ timestamp: 0 });
+    const request = renderPreviewFrame({ timestamp: 0, frame_output_path: "C:/tmp/frame.png" });
     await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
     proc.stdout.write('{"type":"ready","ok":true}\n');
     await vi.waitFor(() => expect(proc.stdin.write).toHaveBeenCalled());
-    const id = JSON.parse(proc.stdin.write.mock.calls[0][0]).id;
-    const data_url = `data:image/png;base64,${"A".repeat(14 * 1024 * 1024)}`;
-    proc.stdout.write(`${JSON.stringify({ id, ok: true, data_url })}\n`);
-    expect((await request).data_url).toBe(data_url);
+    const sent = JSON.parse(proc.stdin.write.mock.calls[0][0]);
+    expect(sent.payload.frame_output_path).toBe("C:/tmp/frame.png");
+    const response = {
+      ok: true,
+      path: "C:/tmp/frame.png",
+      version: "88-1",
+      width: 16,
+      height: 16,
+      timestamp: 0,
+    };
+    proc.stdout.write(`${JSON.stringify({ id: sent.id, ...response })}\n`);
+    expect(await request).toEqual(response);
     expect(proc.kill).not.toHaveBeenCalled();
   });
 
@@ -73,7 +81,7 @@ describe("preview worker protocol limits", () => {
     proc.emit("close", null);
     const id = JSON.parse(replacement.stdin.write.mock.calls[0][0]).id;
     replacement.stdout.write(
-      `${JSON.stringify({ id, ok: true, data_url: "data:image/jpeg;base64,AA==" })}\n`,
+      `${JSON.stringify({ id, ok: true, path: "C:/tmp/frame.png", version: "88-1" })}\n`,
     );
     expect(await next).toMatchObject({ ok: true });
   });

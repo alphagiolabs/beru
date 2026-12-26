@@ -80,6 +80,7 @@
       "shared/**/*",
       "build/**/*",
       "resources/**/*",
+      "!resources/models/**",
       "!python/build/**",
       "!python/dist/**",
       "!python/__pycache__/**"

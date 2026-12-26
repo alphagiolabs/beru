@@ -38,6 +38,28 @@ describe("Export pipeline — Eliminar Logo + Texto en Lote", () => {
     resetEditorState(useEditorStore, mockApi, { outputDir: "C:\\output", batchSummary: null });
   });
 
+  it.each([null, 0])(
+    "signs the prepared job without rebuilding operations (index %s)",
+    (videoIdx) => {
+      const item = queueItem(0);
+      const read = vi.fn(() => [{ mode: "blur", region: { x: 0, y: 0, w: 0.2, h: 0.2 } }]);
+      Object.defineProperty(item, "operations", { get: read, enumerable: false });
+      const run = prepareRun({ queue: [item], videoIdx, outputPaths: ["C:/out/a.mp4"] });
+      expect(run.signatures[0]).toBe(JSON.stringify(run.jobs[0]));
+      expect(read).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps local AI selected in an export", () => {
+    const region = { x: 0.1, y: 0.2, w: 0.3, h: 0.1 };
+    const job = jobFor(
+      queueItem(0, {
+        operations: [{ id: "logo", mode: "delogo", region, delogoMethod: "ai" }],
+      }),
+    );
+    expect(job.operations[0].delogo_method).toBe("ai");
+  });
+
   it("builds valid delogo job for temporal method", () => {
     const region = { x: 0.1, y: 0.2, w: 0.3, h: 0.1 };
     const job = jobFor(

@@ -5,7 +5,14 @@ export const MAX_ZOOM = 4;
 export const ZOOM_STEP = 0.1;
 
 export const REGION_EDIT_MODES = new Set(["blur", "delogo", "crop", "datetime"]);
-const FRAME_DRIVEN_DELOGO_METHODS = new Set(["blur", "temporal", "mirror", "mosaic", "inpaint"]);
+const FRAME_DRIVEN_DELOGO_METHODS = new Set([
+  "blur",
+  "temporal",
+  "mirror",
+  "mosaic",
+  "inpaint",
+  "ai",
+]);
 
 export const REGION_EDIT_LABEL = {
   blur: "catalog.editLabel.blur",

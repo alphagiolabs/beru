@@ -85,13 +85,29 @@ describe("ffmpeg strict preview staleness", () => {
     document.body.innerHTML = "";
   });
 
+  it("translates preview cache failures in the editor language", async () => {
+    const toast = useEditorStore.getState().showToast;
+    const showToast = vi.fn();
+    try {
+      act(() => useEditorStore.setState({ language: "en", showToast }));
+      act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
+      await act(async () => requests[0].resolve({ ok: false, code: "preview_save_failed" }));
+      expect(showToast).toHaveBeenCalledWith({
+        kind: "err",
+        text: "Could not save the preview frame",
+      });
+    } finally {
+      act(() => useEditorStore.setState({ showToast: toast }));
+    }
+  });
+
   it("invalidates on op changes and an obsolete response never wins", async () => {
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     expect(requests).toHaveLength(1);
     expect(requests[0].job.operations[0].blur_strength).toBe(20);
 
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,AAAA" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/AAAA.png", version: "1-1" }),
     );
     const img = () => document.querySelector(STRICT_IMG);
     expect(img()?.getAttribute("src")).toContain("AAAA");
@@ -112,12 +128,12 @@ describe("ffmpeg strict preview staleness", () => {
     expect(requests[2].job.operations[0].blur_strength).toBe(90);
 
     await act(async () =>
-      requests[2].resolve({ ok: true, data_url: "data:image/jpeg;base64,CCCC" }),
+      requests[2].resolve({ ok: true, path: "C:/frames/CCCC.png", version: "1-1" }),
     );
     expect(img()?.getAttribute("src")).toContain("CCCC");
 
     await act(async () =>
-      requests[1].resolve({ ok: true, data_url: "data:image/jpeg;base64,BBBB" }),
+      requests[1].resolve({ ok: true, path: "C:/frames/BBBB.png", version: "1-1" }),
     );
     expect(img()?.getAttribute("src")).toContain("CCCC");
   });
@@ -125,7 +141,7 @@ describe("ffmpeg strict preview staleness", () => {
   it("timestamp changes invalidate the strict frame", async () => {
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,AAAA" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/AAAA.png", version: "1-1" }),
     );
 
     const video = document.querySelector("video");
@@ -145,11 +161,11 @@ describe("ffmpeg strict preview staleness", () => {
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     expect(requests).toHaveLength(2);
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,OLD" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/OLD.png", version: "1-1" }),
     );
     expect(document.querySelector(STRICT_IMG)).toBeNull();
     await act(async () =>
-      requests[1].resolve({ ok: true, data_url: "data:image/jpeg;base64,NEW" }),
+      requests[1].resolve({ ok: true, path: "C:/frames/NEW.png", version: "1-1" }),
     );
     expect(document.querySelector(STRICT_IMG)?.getAttribute("src")).toContain("NEW");
   });
@@ -158,7 +174,7 @@ describe("ffmpeg strict preview staleness", () => {
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     document.querySelector("video").currentTime = 1.5;
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,OLD" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/OLD.png", version: "1-1" }),
     );
     expect(document.querySelector(STRICT_IMG)).toBeNull();
   });
@@ -167,7 +183,7 @@ describe("ffmpeg strict preview staleness", () => {
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     act(() => useEditorStore.getState().setVideoTransform({ rotation: 90 }));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,OLD" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/OLD.png", version: "1-1" }),
     );
     expect(document.querySelector(STRICT_IMG)).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(450));
@@ -175,7 +191,7 @@ describe("ffmpeg strict preview staleness", () => {
     expect(requests[0].job.rotation).toBe(0);
     expect(requests[1].job.rotation).toBe(90);
     await act(async () =>
-      requests[1].resolve({ ok: true, data_url: "data:image/jpeg;base64,ROTATED" }),
+      requests[1].resolve({ ok: true, path: "C:/frames/ROTATED.png", version: "1-1" }),
     );
     expect(document.querySelector(STRICT_IMG)?.getAttribute("src")).toContain("ROTATED");
   });
@@ -184,14 +200,14 @@ describe("ffmpeg strict preview staleness", () => {
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     act(() => useEditorStore.setState({ queue: queueWithOps([blurOp(60)]) }));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,OLD" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/OLD.png", version: "1-1" }),
     );
     expect(document.querySelector(STRICT_IMG)).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(450));
     expect(requests).toHaveLength(2);
     expect(requests[1].job.operations[0].blur_strength).toBe(60);
     await act(async () =>
-      requests[1].resolve({ ok: true, data_url: "data:image/jpeg;base64,CURRENT" }),
+      requests[1].resolve({ ok: true, path: "C:/frames/CURRENT.png", version: "1-1" }),
     );
     expect(document.querySelector(STRICT_IMG)?.getAttribute("src")).toContain("CURRENT");
   });
@@ -199,14 +215,14 @@ describe("ffmpeg strict preview staleness", () => {
   it.each(["scheduled", "running"])("closing cancels a %s refresh", async (phase) => {
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,FIRST" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/FIRST.png", version: "1-1" }),
     );
     act(() => useEditorStore.setState({ queue: queueWithOps([blurOp(60)]) }));
     if (phase === "running") await act(async () => vi.advanceTimersByTimeAsync(450));
     act(() => document.querySelector(".video-preview-compare-close").click());
     if (phase === "running") {
       await act(async () =>
-        requests[1].resolve({ ok: true, data_url: "data:image/jpeg;base64,LATE" }),
+        requests[1].resolve({ ok: true, path: "C:/frames/LATE.png", version: "1-1" }),
       );
     }
     await act(async () => vi.advanceTimersByTimeAsync(900));
@@ -231,7 +247,7 @@ describe("ffmpeg strict preview staleness", () => {
     const original = useEditorStore.getState().queue;
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,FIRST" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/FIRST.png", version: "1-1" }),
     );
     act(() => useEditorStore.setState({ queue: queueWithOps([blurOp(60)]) }));
     act(() => useEditorStore.setState({ queue: original }));
@@ -244,13 +260,13 @@ describe("ffmpeg strict preview staleness", () => {
   it("a manual render consumes the pending debounce and displays the rendered result", async () => {
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,FIRST" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/FIRST.png", version: "1-1" }),
     );
     act(() => document.querySelectorAll(".video-preview-compare-btn")[2].click());
     act(() => useEditorStore.setState({ queue: queueWithOps([blurOp(60)]) }));
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     await act(async () =>
-      requests[1].resolve({ ok: true, data_url: "data:image/jpeg;base64,SECOND" }),
+      requests[1].resolve({ ok: true, path: "C:/frames/SECOND.png", version: "1-1" }),
     );
     await act(async () => vi.advanceTimersByTimeAsync(900));
     expect(requests).toHaveLength(2);
@@ -263,7 +279,7 @@ describe("ffmpeg strict preview staleness", () => {
   it("changing videos cancels a scheduled refresh until the new video is requested", async () => {
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,FIRST" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/FIRST.png", version: "1-1" }),
     );
     act(() => useEditorStore.setState({ queue: queueWithOps([blurOp(60)]) }));
     act(() =>
@@ -275,7 +291,7 @@ describe("ffmpeg strict preview staleness", () => {
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     expect(requests[1].job.input_path).toBe("C:/next.mp4");
     await act(async () =>
-      requests[1].resolve({ ok: true, data_url: "data:image/jpeg;base64,NEXT" }),
+      requests[1].resolve({ ok: true, path: "C:/frames/NEXT.png", version: "1-1" }),
     );
     expect(document.querySelector(STRICT_IMG)?.getAttribute("src")).toContain("NEXT");
   });
@@ -312,7 +328,7 @@ describe("ffmpeg strict preview staleness", () => {
     expect(requests[0].job).toMatchObject({ width: 640, height: 360 });
     expect(requests[0].job.operations[0].blur_strength).toBe(60);
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,PROBED" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/PROBED.png", version: "1-1" }),
     );
     expect(document.querySelector(STRICT_IMG)?.getAttribute("src")).toContain("PROBED");
   });
@@ -363,7 +379,7 @@ describe("ffmpeg strict preview staleness", () => {
     expect(requests).toHaveLength(1);
     expect(requests[0].job.operations[0].blur_strength).toBe(20);
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,FALLBACK" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/FALLBACK.png", version: "1-1" }),
     );
     expect(document.querySelector(STRICT_IMG)?.getAttribute("src")).toContain("FALLBACK");
     expect(document.querySelector(STRICT_IMG)?.parentElement.textContent).toBe("FFmpeg");
@@ -385,7 +401,11 @@ describe("ffmpeg strict preview staleness", () => {
         ],
       })),
     );
-    window.api.renderSourceFrame = vi.fn(async () => ({ ok: true, data_url: "data:x" }));
+    window.api.renderSourceFrame = vi.fn(async () => ({
+      ok: true,
+      path: "C:/frames/SOURCE.png",
+      version: "1-1",
+    }));
     await act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     expect(window.api.renderSourceFrame).not.toHaveBeenCalled();
     expect(requests).toHaveLength(1);
@@ -426,7 +446,8 @@ describe("ffmpeg strict preview staleness", () => {
     );
     window.api.renderSourceFrame = vi.fn(async () => ({
       ok: true,
-      data_url: "data:image/jpeg;base64,AAAA",
+      path: "C:/frames/AAAA.png",
+      version: "1-1",
     }));
     document.querySelector("video").currentTime = sourceTime;
     await act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
@@ -464,7 +485,7 @@ describe("ffmpeg strict preview staleness", () => {
   ])("%s still invalidates the strict frame", async (_label, patch, pick) => {
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,AAAA" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/AAAA.png", version: "1-1" }),
     );
     expect(requests).toHaveLength(1);
     const before = pick(requests[0].job);
@@ -490,7 +511,7 @@ describe("ffmpeg strict preview staleness", () => {
     );
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,AAAA" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/AAAA.png", version: "1-1" }),
     );
     const textOp = () => requests.at(-1).job.operations.find((op) => op.text === "Hola");
     expect(textOp()).toBeTruthy();
@@ -518,7 +539,7 @@ describe("ffmpeg strict preview staleness", () => {
     );
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,AAAA" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/AAAA.png", version: "1-1" }),
     );
     const textOf = () => requests.at(-1).job.operations.find((op) => op.text)?.text;
     expect(textOf()).toBe("Hola");
@@ -556,7 +577,7 @@ describe("ffmpeg strict preview staleness", () => {
     });
     expect(requests).toHaveLength(1);
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,AAAA" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/AAAA.png", version: "1-1" }),
     );
     const draftOp = () => requests.at(-1).job.operations.at(-1);
     expect(draftOp().mode).toBe("blur");
@@ -582,7 +603,7 @@ describe("ffmpeg strict preview staleness", () => {
     );
     act(() => window.dispatchEvent(new Event("beru:preview:renderFrame")));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,AAAA" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/AAAA.png", version: "1-1" }),
     );
     const textRegion = () =>
       requests.at(-1).job.operations.find((op) => op.text === "Hola")?.region;

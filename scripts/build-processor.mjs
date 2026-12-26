@@ -50,7 +50,7 @@ function probePython(command, args = [], packages = false) {
     encoding: "utf8",
     env: buildEnv,
     windowsHide: true,
-    timeout: 15000,
+    timeout: 60_000,
   });
   try {
     return result.status === 0 ? JSON.parse(result.stdout) : null;
@@ -147,7 +147,7 @@ function prepareEnvironment(basePython) {
     [
       "-I",
       "-c",
-      `import sys; sys.path.insert(0, ${JSON.stringify(pythonDir)}); import numpy, temporal_motion, temporal_pipeline`,
+      `import sys; sys.path.insert(0, ${JSON.stringify(pythonDir)}); import numpy, temporal_motion, temporal_pipeline, local_ai, inpaint_workspace`,
     ],
     "Processor runtime dependencies could not load",
   );
@@ -183,7 +183,11 @@ const watchFiles = [
   join(pythonDir, "process_lifetime.py"),
   join(pythonDir, "temporal_motion.py"),
   join(pythonDir, "temporal_pipeline.py"),
+  join(pythonDir, "inpaint_workspace.py"),
   join(pythonDir, "spatial_inpaint.py"),
+  join(pythonDir, "local_ai.py"),
+  join(root, "resources", "models", "migan.onnx"),
+  join(root, "resources", "models", "MI-GAN-LICENSE.txt"),
   join(pythonDir, "requirements.txt"),
   join(pythonDir, "datetime_stamp.py"),
   join(pythonDir, "delogo_chains.py"),
@@ -249,7 +253,9 @@ runPython(
       "import glob, os, sys; from PyInstaller.archive.readers import CArchiveReader",
       "exe, folder = sys.argv[1], sys.argv[2]; internal = os.path.join(folder, '_internal')",
       "archive = CArchiveReader(exe); modules = archive.open_embedded_archive('PYZ.pyz').toc",
-      "required = {'numpy', 'temporal_motion', 'temporal_pipeline'}; missing = required.difference(modules)",
+      "required = {'numpy', 'temporal_motion', 'temporal_pipeline', 'local_ai', 'inpaint_workspace', 'onnxruntime'}; missing = required.difference(modules)",
+      "assert os.path.isfile(os.path.join(internal, 'resources', 'models', 'migan.onnx')), 'Missing MI-GAN'",
+      "assert glob.glob(os.path.join(internal, '**', 'cv2*.pyd'), recursive=True), 'Missing OpenCV'",
       "assert not missing, f'Missing bundled runtime modules: {sorted(missing)}'",
       "assert os.path.isfile(os.path.join(internal, 'resources', 'worker-policy.json')), 'Missing worker policy'",
       "assert os.path.isfile(os.path.join(internal, 'resources', 'processing-limits.json')), 'Missing processing limits'",

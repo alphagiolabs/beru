@@ -95,11 +95,11 @@ describe("logo preview request flow", () => {
     expect(requests[1].job.operations[1].delogo_method).toBe("mosaic");
 
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,AAAA" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/AAAA.png", version: "1-1" }),
     );
     expect(document.querySelector('img[alt="Preview FFmpeg renderizado"]')).toBeNull();
     await act(async () =>
-      requests[1].resolve({ ok: true, data_url: "data:image/jpeg;base64,BBBB" }),
+      requests[1].resolve({ ok: true, path: "C:/frames/BBBB.png", version: "1-1" }),
     );
     expect(document.querySelector('img[alt="Preview FFmpeg renderizado"]')).toBeNull();
     act(() => document.querySelectorAll(".video-preview-compare-btn")[2].click());
@@ -124,7 +124,7 @@ describe("logo preview request flow", () => {
       await vi.advanceTimersByTimeAsync(460);
     });
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,AAAA" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/AAAA.png", version: "1-1" }),
     );
     act(() => document.querySelectorAll(".video-preview-compare-btn")[2].click());
     expect(document.querySelector('img[alt="Preview FFmpeg renderizado"]')).toBeTruthy();
@@ -146,7 +146,7 @@ describe("logo preview request flow", () => {
       await vi.advanceTimersByTimeAsync(460);
     });
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,AAAA" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/AAAA.png", version: "1-1" }),
     );
 
     expect(document.querySelector("canvas[data-region-blur-preview]")).toBeTruthy();
@@ -169,7 +169,7 @@ describe("logo preview request flow", () => {
     });
     expect(requests).toHaveLength(2);
     await act(async () =>
-      requests[1].resolve({ ok: true, data_url: "data:image/jpeg;base64,BBBB" }),
+      requests[1].resolve({ ok: true, path: "C:/frames/BBBB.png", version: "1-1" }),
     );
     expect(document.querySelector('img[alt="Preview FFmpeg renderizado"]')).toBeNull();
     expect(document.querySelector("canvas[data-region-blur-preview]")).toBeTruthy();
@@ -233,7 +233,7 @@ describe("logo preview request flow", () => {
   it("keeps a dismissed frame closed until its content changes", async () => {
     await act(async () => vi.advanceTimersByTimeAsync(450));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,FIRST" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/FIRST.png", version: "1-1" }),
     );
     act(() => document.querySelector(".video-preview-compare-close").click());
     act(() => window.dispatchEvent(new Event("blur")));
@@ -252,7 +252,7 @@ describe("logo preview request flow", () => {
     Object.defineProperty(video, "paused", { configurable: true, value: false });
     act(() => video.dispatchEvent(new Event("play")));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,OBSOLETE" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/OBSOLETE.png", version: "1-1" }),
     );
     await act(async () => vi.advanceTimersByTimeAsync(900));
     expect(document.querySelector(".video-preview-compare-close")).toBeNull();
@@ -270,7 +270,7 @@ describe("logo preview request flow", () => {
   it("debounces edits that undo back to the dismissed frame", async () => {
     await act(async () => vi.advanceTimersByTimeAsync(450));
     await act(async () =>
-      requests[0].resolve({ ok: true, data_url: "data:image/jpeg;base64,FIRST" }),
+      requests[0].resolve({ ok: true, path: "C:/frames/FIRST.png", version: "1-1" }),
     );
     act(() => document.querySelector(".video-preview-compare-close").click());
     act(() => useEditorStore.setState({ delogoMethod: "mosaic" }));

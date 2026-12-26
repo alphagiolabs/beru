@@ -9,6 +9,9 @@ import {
   textOpMatchesRegion,
 } from "./text-style.js";
 
+const rowIndexCache = new WeakMap();
+const matchCache = new WeakMap();
+
 export function autoExcelMapping(headers, templateRegions) {
   const idColumn =
     headers.find((h) => ID_COLUMN_ALIASES.includes(h.toLowerCase().trim())) || headers[0] || null;
@@ -21,29 +24,87 @@ export function autoExcelMapping(headers, templateRegions) {
   return { idColumn, columns };
 }
 
-function matchExcel(queue, rows, idColumn) {
+function rowIndexFor(rows, idColumn) {
+  if (!rows || typeof rows !== "object") return { byId: new Map(), duplicates: new Set() };
+  const key = idColumn ?? null;
+  let byColumn = rowIndexCache.get(rows);
+  if (byColumn?.has(key)) return byColumn.get(key);
   const byId = new Map();
+  const duplicates = new Set();
+  if (key) {
+    for (let index = 0; index < rows.length; index++) {
+      const raw = rowGet(rows[index], key);
+      if (raw == null || raw === "") continue;
+      const id = normalizeMatchId(raw);
+      if (byId.has(id)) duplicates.add(id);
+      else byId.set(id, index);
+    }
+  }
+  const result = { byId, duplicates };
+  if (!byColumn) {
+    byColumn = new Map();
+    rowIndexCache.set(rows, byColumn);
+  }
+  byColumn.set(key, result);
+  return result;
+}
+
+function computeMatch(queue, rows, idColumn) {
+  const { byId, duplicates } = rowIndexFor(rows, idColumn);
   const status = {};
   const report = { matched: 0, unmatched: 0, duplicate: 0, total: queue.length };
   if (!idColumn || !rows.length) {
     report.unmatched = queue.length;
-    return { byId, status, report };
+    return {
+      byId,
+      duplicates,
+      status,
+      report,
+      rowIndexByFilename: Object.fromEntries([...byId].filter(([id]) => id)),
+    };
   }
-  const duplicates = new Set();
-  rows.forEach((row, index) => {
-    const raw = rowGet(row, idColumn);
-    if (raw == null || raw === "") return;
-    const key = normalizeMatchId(raw);
-    if (byId.has(key)) duplicates.add(key);
-    else byId.set(key, index);
-  });
-  queue.forEach((item, index) => {
-    const id = normalizeMatchId(item.filename);
+  for (let index = 0; index < queue.length; index++) {
+    const id = normalizeMatchId(queue[index]?.filename);
     const kind = !byId.has(id) ? "unmatched" : duplicates.has(id) ? "duplicate" : "matched";
     status[index] = kind;
     report[kind]++;
-  });
-  return { byId, status, report };
+  }
+  return {
+    byId,
+    duplicates,
+    status,
+    report,
+    rowIndexByFilename: Object.fromEntries([...byId].filter(([id]) => id)),
+  };
+}
+
+/**
+ * Batch Export ↔ Excel link: match status, row index and report for the
+ * current queue, rows and ID column, memoized by immutable references.
+ */
+export function deriveBatchLink(state) {
+  const queue = state?.queue || [];
+  const rows = state?.excelRows || [];
+  const idColumn = state?.excelMapping?.idColumn ?? null;
+  const queueKey = queue && typeof queue === "object" ? queue : null;
+  const rowsKey = rows && typeof rows === "object" ? rows : null;
+  if (queueKey && rowsKey) {
+    let byRows = matchCache.get(queueKey);
+    let byColumn = byRows?.get(rowsKey);
+    if (byColumn?.has(idColumn)) return byColumn.get(idColumn);
+    const result = computeMatch(queue, rows, idColumn);
+    if (!byRows) {
+      byRows = new WeakMap();
+      matchCache.set(queueKey, byRows);
+    }
+    if (!byColumn) {
+      byColumn = new Map();
+      byRows.set(rowsKey, byColumn);
+    }
+    byColumn.set(idColumn, result);
+    return result;
+  }
+  return computeMatch(queue, rows, idColumn);
 }
 
 function textOpsEqual(previous, next) {
@@ -67,14 +128,14 @@ export function removeLinkedTemplateText(operations, templateRegions) {
   );
 }
 
-function applyExcelText(state, match, preserveManual) {
+function applyExcelText(state, link, preserveManual) {
   if (!state.excelMapping.idColumn || !state.excelRows.length) return state.queue;
   const globalStyle = getGlobalTextStyleFromState(state);
   let changed = false;
   const queue = state.queue.map((item, index) => {
     let operations = item.operations;
-    if (match.status[index] === "matched") {
-      const row = state.excelRows[match.byId.get(normalizeMatchId(item.filename))];
+    if (link.status[index] === "matched") {
+      const row = state.excelRows[link.byId.get(normalizeMatchId(item.filename))];
       const linked = preserveManual
         ? item.operations.filter((op) => op.mode !== "text" || op.batchRegionId != null)
         : item.operations;
@@ -123,7 +184,7 @@ export function reconcileBatchExport(
   const queue = next.queue || [];
   const rows = next.excelRows || [];
   const mapping = next.excelMapping || { idColumn: null, columns: {} };
-  const match = matchExcel(queue, rows, mapping.idColumn);
+  const link = deriveBatchLink({ ...next, queue, excelRows: rows, excelMapping: mapping });
   return {
     patch: {
       ...changes,
@@ -136,40 +197,30 @@ export function reconcileBatchExport(
               excelMapping: mapping,
               templateRegions: next.templateRegions || [],
             },
-            match,
+            link,
             preserveManual,
           )
         : queue,
-      excelRowIndexByFilename: Object.fromEntries([...match.byId].filter(([id]) => id)),
-      excelMatchStatus: match.status,
-      _excelRowIndexSource: rows,
-      _excelRowIndexIdColumn: mapping.idColumn,
+      excelRowIndexByFilename: link.rowIndexByFilename,
+      excelMatchStatus: link.status,
     },
-    report: match.report,
+    report: link.report,
   };
-}
-
-function hasCurrentIndex(state) {
-  return (
-    state._excelRowIndexSource === state.excelRows &&
-    state._excelRowIndexIdColumn === state.excelMapping.idColumn
-  );
 }
 
 export function batchExcelRowIndex(state, videoIdx) {
   const { queue, excelMapping, excelRows } = state;
   if (
-    !excelMapping.idColumn ||
+    !excelMapping?.idColumn ||
     !Number.isInteger(videoIdx) ||
     videoIdx < 0 ||
     videoIdx >= queue.length
   )
     return -1;
   const id = normalizeMatchId(queue[videoIdx].filename);
-  if (hasCurrentIndex(state) && id !== "") {
-    return Object.hasOwn(state.excelRowIndexByFilename, id)
-      ? state.excelRowIndexByFilename[id]
-      : -1;
+  if (id !== "") {
+    const link = deriveBatchLink(state);
+    return Object.hasOwn(link.rowIndexByFilename, id) ? link.rowIndexByFilename[id] : -1;
   }
   return excelRows.findIndex((row) => {
     const value = rowGet(row, excelMapping.idColumn);
@@ -178,13 +229,18 @@ export function batchExcelRowIndex(state, videoIdx) {
 }
 
 function updateRows(state, rows, idChanged) {
-  if (!idChanged && hasCurrentIndex(state)) return { excelRows: rows, _excelRowIndexSource: rows };
+  const idColumn = state.excelMapping.idColumn;
+  const current = rowIndexCache.get(state.excelRows)?.get(idColumn);
+  if (!idChanged && current) {
+    rowIndexCache.set(rows, new Map([[idColumn, current]]));
+    return { excelRows: rows };
+  }
   return reconcileBatchExport(state, { excelRows: rows }).patch;
 }
 
 export function syncBatchTextToExcel(state, videoIdx, regionId, text, changes = {}) {
   const next = { ...state, ...changes };
-  const column = next.excelMapping.columns?.[regionId];
+  const column = next.excelMapping?.columns?.[regionId];
   if (!column) return changes;
   const rowIdx = batchExcelRowIndex(next, videoIdx);
   if (rowIdx < 0) return changes;
@@ -198,15 +254,15 @@ export function syncBatchTextToExcel(state, videoIdx, regionId, text, changes = 
 
 export function syncBatchOperationsToExcel(state) {
   const { queue, templateRegions, excelMapping, excelRows } = state;
-  if (!excelMapping.idColumn || !excelRows.length || !templateRegions.length) return {};
-  const { patch } = reconcileBatchExport(state);
+  if (!excelMapping?.idColumn || !excelRows.length || !templateRegions.length) return {};
+  const link = deriveBatchLink(state);
   const rows = excelRows.map((row) => ({ ...row }));
   let changed = false;
   let idChanged = false;
   for (const item of queue) {
     const id = normalizeMatchId(item.filename);
-    if (!Object.hasOwn(patch.excelRowIndexByFilename, id)) continue;
-    const rowIdx = patch.excelRowIndexByFilename[id];
+    if (!Object.hasOwn(link.rowIndexByFilename, id)) continue;
+    const rowIdx = link.rowIndexByFilename[id];
     for (const tr of templateRegions) {
       const column = excelMapping.columns?.[tr.id];
       if (!column) continue;

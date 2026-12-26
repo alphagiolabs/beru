@@ -40,6 +40,50 @@ def make_job(folder, *, encode=True):
 
 
 class ProcessorContextTests(unittest.TestCase):
+    def test_ai_jobs_account_for_model_once_and_reduce_parallelism(self):
+        ai = {"mode": "delogo", "delogo_method": "ai",
+              "region": {"x": 12, "y": 28, "w": 160, "h": 80}}
+        job = {"width": 1280, "height": 720, "operations": [ai]}
+        def estimate(ops):
+            return capacity.estimate_job_ram_mb({**job, "operations": ops}, "h264_nvenc", True, "balanced")
+        self.assertGreaterEqual(estimate([ai]) - estimate([]), 350)
+        self.assertEqual(estimate([ai]), estimate([ai, ai]))
+        with patch.object(capacity, "get_available_ram_mb", return_value=1600):
+            self.assertEqual(capacity.resolve_max_workers(
+                "h264_nvenc", 4, has_video_filters=True, env={}, jobs=[job] * 4,
+            ), 1)
+
+    def test_texture_concurrency_shares_cores_and_respects_memory_pressure(self):
+        with patch.object(capacity.os, "cpu_count", return_value=8):
+            self.assertEqual(capacity.resolve_texture_workers(200000, 1, 512), 4)
+            self.assertEqual(capacity.resolve_texture_workers(200000, 4, 512), 2)
+            self.assertEqual(capacity.resolve_texture_workers(200000, 1, 40), 2)
+            self.assertEqual(capacity.resolve_texture_workers(900000, 1, 40), 1)
+            self.assertEqual(capacity.resolve_texture_workers(900000, 16, 0), 1)
+
+    def test_inpaint_job_budget_tracks_active_regions_and_limits_parallel_exports(self):
+        small = {"mode": "delogo", "delogo_method": "inpaint",
+                 "region": {"x": 80, "y": 60, "w": 24, "h": 16}}
+        large = {**small, "region": {"x": 700, "y": 360, "w": 320, "h": 180}}
+        job = {"source_width": 1920, "source_height": 1080}
+
+        def cost(*ops):
+            return capacity.estimate_job_ram_mb(
+                {**job, "operations": list(ops)}, "h264_nvenc", True, "balanced"
+            )
+
+        self.assertLess(cost(), cost(small))
+        self.assertLess(cost(small), cost(large))
+        self.assertLess(cost(large), cost(small, large))
+        self.assertEqual(cost(large), cost(small, {"mode": "blur"}, large))
+        self.assertEqual(cost(), cost({**large, "start_time": 4, "end_time": 4}))
+        with patch.object(capacity, "get_available_ram_mb", return_value=1500):
+            workers = capacity.resolve_max_workers(
+                "h264_nvenc", 4, has_video_filters=True, env={},
+                jobs=[{**job, "operations": [large]}] * 4,
+            )
+            self.assertEqual(workers, 1)
+
     def test_cancellation_is_identified_by_type_instead_of_error_text(self):
         job = {"id": -2, "kind": "stabilization", "output_path": "unused.mp4"}
         for error, expected in ((RuntimeError("Cancelled"), "failed"), (ProcessingCancelled(), "cancelled")):

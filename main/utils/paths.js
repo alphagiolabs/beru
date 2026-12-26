@@ -7,6 +7,10 @@ import { app } from "electron";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+export function getPreviewFrameCacheDirectory() {
+  return path.join(app.getPath("userData"), "preview-frames");
+}
+
 export function getThumbnailCacheDirectory() {
   return path.join(app.getPath("userData"), "cache", "thumbnails-v1");
 }

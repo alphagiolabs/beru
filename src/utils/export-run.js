@@ -1,7 +1,7 @@
 import { hasVideoDimensions, listVideosMissingBatchText } from "./batch-process.js";
 import { buildJobManifest } from "../../shared/build-job-manifest.js";
+import { signedExportJob } from "./editing-signature.js";
 import {
-  buildExportJob,
   buildExportJobs,
   createBatchStartPatch,
   createSingleStartPatch,
@@ -45,12 +45,18 @@ export function prepareRun({
   const list = Array.isArray(queue) ? queue : [];
   const single = videoIdx != null;
 
-  const buildOne = (item, i) =>
-    buildExportJob(item, i, {
+  const signatures = single ? { ...exportSignatures } : {};
+  const buildOne = (item, index) => {
+    const prepared = signedExportJob(item, {
+      index,
       encodeProfile,
-      outputPath: outputPaths[i] ?? null,
+      outputPath: outputPaths[index] ?? null,
       watermark,
     });
+    if (!prepared) return null;
+    signatures[index] = prepared.signature;
+    return prepared.job;
+  };
 
   if (single) {
     if (!Number.isInteger(videoIdx) || videoIdx < 0 || videoIdx >= list.length) {
@@ -60,7 +66,6 @@ export function prepareRun({
     if (!job) {
       return { ok: false, code: "no_job", error: "No se pudo construir el job" };
     }
-    const signatures = { ...exportSignatures, [videoIdx]: JSON.stringify(job) };
     return {
       ok: true,
       jobs: [job],
@@ -79,7 +84,6 @@ export function prepareRun({
   const jobs = buildExportJobs(list, buildOne);
   if (jobs.length === 0) return { ok: false, code: "no_jobs" };
 
-  const signatures = Object.fromEntries(jobs.map((job) => [job.id, JSON.stringify(job)]));
   return {
     ok: true,
     jobs,

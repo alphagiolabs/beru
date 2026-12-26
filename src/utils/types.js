@@ -144,6 +144,12 @@ export const DELOGO_METHODS = [
     groupKey: "catalog.delogoGroup.estimate",
   },
   {
+    id: "ai",
+    labelKey: "catalog.delogoMethod.ai",
+    descriptionKey: "catalog.delogoMethod.ai.desc",
+    groupKey: "catalog.delogoGroup.estimate",
+  },
+  {
     id: "fill",
     labelKey: "catalog.delogoMethod.fill",
     descriptionKey: "catalog.delogoMethod.fill.desc",

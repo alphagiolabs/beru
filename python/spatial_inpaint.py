@@ -6,6 +6,7 @@ _DC_WEIGHT = 0.5
 _DISTANCE_COST = 0.0005
 # Ring score (per-sample squared error) of a copy that continues the texture exactly.
 EXACT_SCORE = 8
+_MAX_REACH = 96
 
 
 def _fast_length(n):
@@ -30,6 +31,9 @@ def _window_scores(image, rect, mask, fill, window):
     wx, wy, ww, wh = window
     ex, ey, ew, eh = rect
     fx, fy, fw, fh = fill
+    n = mask.sum()
+    if not n:
+        return np.full((1, 1), np.inf)
     planes = image[wy : wy + wh, wx : wx + ww].astype(np.float64).transpose(2, 0, 1)
     template = image[ey : ey + eh, ex : ex + ew].astype(np.float64).transpose(2, 0, 1) * mask
     shape = (_fast_length(wh), _fast_length(ww))
@@ -43,7 +47,6 @@ def _window_scores(image, rect, mask, fill, window):
     ssd = np.fft.irfft2(ssd_spectrum, shape)[valid] + (template * template).sum()
     dc = np.fft.irfft2(spectrum * mask_spectrum, shape)[valid]
     dc -= template.sum(axis=(1, 2))[:, None, None]
-    n = mask.sum()
     score = (ssd - _DC_WEIGHT * (dc * dc).sum(axis=0) / n) / (n * len(planes))
     py, px = np.mgrid[wy : wy + wh - eh + 1, wx : wx + ww - ew + 1]
     score[(px < fx + fw) & (px + ew > fx) & (py < fy + fh) & (py + eh > fy)] = np.inf
@@ -127,6 +130,53 @@ def _lighting(target, source, known):
     return sum(grid[..., None] * c for grid, c in zip(grids, coef))
 
 
+def reconstruct_edge(original, box, guard):
+    """Continue a smooth background to the frame edge using only visible pixels."""
+    height, width = original.shape[:2]
+    x, y, w, h = box
+    left, top = max(0, x - guard), max(0, y - guard)
+    right, bottom = min(width, x + w + guard), min(height, y + h + guard)
+    x0, y0 = max(0, left - 8), max(0, top - 8)
+    x1, y1 = min(width, right + 8), min(height, bottom + 8)
+    ring = np.ones((y1 - y0, x1 - x0), dtype=bool)
+    ring[top - y0:bottom - y0, left - x0:right - x0] = False
+    ry, rx = np.nonzero(ring)
+    if not len(rx):
+        return None
+    samples = original[ry + y0, rx + x0].astype(np.float32)
+    basis = np.column_stack((np.ones(len(rx)), rx, ry))
+    coef, _, rank, _ = np.linalg.lstsq(basis, samples, rcond=None)
+    scale = 257 if original.dtype == np.uint16 else 1
+    # Isolated codec rounding errors should not switch the entire patch between
+    # a gradient and a side blend on consecutive frames.
+    planar = rank == 3 and np.mean((basis @ coef - samples) ** 2) <= (1.5 * scale) ** 2
+    repaired = original.copy()
+    # Limit temporary arrays even for a full-width selection.
+    for row in range(top, bottom, 64):
+        end = min(row + 64, bottom)
+        yy, xx = np.ogrid[row:end, left:right]
+        if planar:
+            values = coef[0] + (xx - x0)[..., None] * coef[1] + (yy - y0)[..., None] * coef[2]
+        else:
+            # Blend each available side by distance. A blurred logo would still
+            # reveal its color and changes in opacity on a stationary background.
+            values = np.zeros((end - row, right - left, 3), np.float32)
+            weights = np.zeros((*values.shape[:2], 1), np.float32)
+            for sx in (left - 1, right):
+                if 0 <= sx < width:
+                    weight = 1 / np.abs(xx - sx)[..., None]
+                    values += original[row:end, sx:sx + 1] * weight
+                    weights += weight
+            for sy in (top - 1, bottom):
+                if 0 <= sy < height:
+                    weight = 1 / np.abs(yy - sy)[..., None]
+                    values += original[sy, left:right] * weight
+                    weights += weight
+            values /= weights
+        repaired[row:end, left:right] = np.clip(np.rint(values), 0, 255 * scale)
+    return repaired
+
+
 def reconstruct_texture(original, box, *, guard=2, band=6, tile=48, reach=64):
     """Return ``(repaired, worst ring score)`` or ``(None, None)`` when no source fits.
 
@@ -138,10 +188,11 @@ def reconstruct_texture(original, box, *, guard=2, band=6, tile=48, reach=64):
     height, width = original.shape[:2]
     x, y, w, h = box
     scale = 257.0 if original.dtype == np.uint16 else 1.0
-    image = original.astype(np.float32) / scale
-    fx, fy = max(band, x - guard), max(band, y - guard)
-    fw = min(width - band, x + w + guard) - fx
-    fh = min(height - band, y + h + guard) - fy
+    image = original.astype(np.float32)
+    image /= scale
+    fx, fy = max(0, x - guard), max(0, y - guard)
+    fw = min(width, x + w + guard) - fx
+    fh = min(height, y + h + guard) - fy
     if fw <= 0 or fh <= 0:
         return None, None
     fill = (fx, fy, fw, fh)
@@ -162,11 +213,28 @@ def reconstruct_texture(original, box, *, guard=2, band=6, tile=48, reach=64):
         for tx, ty, tw, th in tiles
     ]
     worst = 0.0
+    expanded = False
     for k in sorted(range(len(tiles)), key=depth.__getitem__):
         tx, ty, tw, th = tiles[k]
-        rect = ex, ey, ew, eh = tx - band, ty - band, tw + 2 * band, th + 2 * band
-        ring = known[ey : ey + eh, ex : ex + ew].copy()
+        # Clip only the comparison band. Shrinking the fill would let the logo
+        # itself become a known sample when it touches a frame edge.
+        ex, ey = max(0, tx - band), max(0, ty - band)
+        ew, eh = min(width, tx + tw + band) - ex, min(height, ty + th + band) - ey
+        rect = ex, ey, ew, eh
+        # The entire comparison ring must clear the mask on at least one side.
+        clearance = min(
+            ex + ew - fx if fx >= ew else np.inf,
+            ey + eh - fy if fy >= eh else np.inf,
+            fx + fw - ex if width - fx - fw >= ew else np.inf,
+            fy + fh - ey if height - fy - fh >= eh else np.inf,
+        )
         r = reach + depth[k]
+        if clearance > r:
+            expanded = True
+            r = _MAX_REACH + depth[k]
+            if clearance > r:
+                return None, None
+        ring = known[ey : ey + eh, ex : ex + ew]
         wx, wy = max(0, ex - r), max(0, ey - r)
         window = (wx, wy, min(width, ex + ew + r) - wx, min(height, ey + eh + r) - wy)
         found = _search(image, half, known, rect, fill, window)
@@ -174,6 +242,8 @@ def reconstruct_texture(original, box, *, guard=2, band=6, tile=48, reach=64):
             return None, None
         dx, dy, score = found
         worst = max(worst, score)
+        if expanded and worst > EXACT_SCORE:
+            return None, None
         target = image[ey : ey + eh, ex : ex + ew]
         source = image[ey + dy : ey + dy + eh, ex + dx : ex + dx + ew]
         iy, ix = np.ogrid[0:eh, 0:ew]
@@ -181,9 +251,9 @@ def reconstruct_texture(original, box, *, guard=2, band=6, tile=48, reach=64):
         alpha = np.where(ring, np.clip((distance + 1) / (band + 1), 0, 1), 1)[..., None]
         target += alpha * (source + _lighting(target, source, ring) - target)
         known[ty : ty + th, tx : tx + tw] = True
-    fx, fy, fw, fh = fx - band, fy - band, fw + 2 * band, fh + 2 * band
+    region = np.s_[max(0, fy - band):fy + fh + band, max(0, fx - band):fx + fw + band]
     repaired = original.copy()
-    repaired[fy : fy + fh, fx : fx + fw] = np.clip(
-        np.rint(image[fy : fy + fh, fx : fx + fw] * scale), 0, 65535 if scale > 1 else 255
+    repaired[region] = np.clip(
+        np.rint(image[region] * scale), 0, 65535 if scale > 1 else 255
     )
     return repaired, worst

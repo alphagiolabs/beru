@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -19,6 +20,18 @@ def run(*args, input_bytes=None):
     result = subprocess.run(args, input=input_bytes, capture_output=True, timeout=90)
     assert result.returncode == 0, result.stderr.decode(errors="replace")[-2000:]
     return result.stdout
+
+
+def _render_frame_bytes(render, payload):
+    fd, path = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    result = render({**payload, "frame_output_path": path})
+    assert result["ok"], result.get("error")
+    assert result["path"] == path, result
+    with open(result["path"], "rb") as handle:
+        data = handle.read()
+    os.unlink(result["path"])
+    return result, data
 
 
 def rgb_frame(path_or_bytes, width, height, timestamp=None):
@@ -129,11 +142,10 @@ def test_preview_export_parity():
             assert_audio_video_sync(dst)
 
             for ts in (0.2, 1.2):
-                result = processor.render_preview_frame({"input_path": str(src),
+                _, jpeg = _render_frame_bytes(processor.render_preview_frame, {
+                    "input_path": str(src),
                     "width": width, "height": height, "timestamp": ts,
                     "operations": operations})
-                assert result["ok"], result.get("error")
-                jpeg = base64.b64decode(result["data_url"].split(",", 1)[1])
                 preview = rgb_frame(jpeg, width, height)
                 export = rgb_frame(dst, width, height, ts)
                 frame_error = mean_error(preview, export)
@@ -179,12 +191,11 @@ def test_preview_export_parity():
             ] == "succeeded"
             assert dimensions(shipped_crop) == dimensions(cropped)
             assert_audio_video_sync(shipped_crop)
-            result = processor.render_preview_frame({"input_path": str(src),
+            result, jpeg = _render_frame_bytes(processor.render_preview_frame, {
+                "input_path": str(src),
                 "width": width, "height": height, "timestamp": 1.2,
                 "operations": [crop]})
-            assert result["ok"], result.get("error")
             assert (result["width"], result["height"]) == dimensions(cropped)
-            jpeg = base64.b64decode(result["data_url"].split(",", 1)[1])
             preview = rgb_frame(jpeg, *dimensions(cropped))
             export = rgb_frame(cropped, *dimensions(cropped), 1.2)
             crop_error = mean_error(preview, export)
@@ -210,7 +221,7 @@ def test_clamped_region_keeps_the_visible_box():
 
 
 def _preview_rgb(src, width, height, timestamp, operations):
-    result = processor.render_preview_frame({
+    _, jpeg = _render_frame_bytes(processor.render_preview_frame, {
         "input_path": str(src),
         "width": width,
         "height": height,
@@ -218,8 +229,6 @@ def _preview_rgb(src, width, height, timestamp, operations):
         "operations": operations,
         "asset_roots": [str(Path(src).parent)],
     })
-    assert result["ok"], result.get("error")
-    jpeg = base64.b64decode(result["data_url"].split(",", 1)[1])
     return rgb_frame(jpeg, width, height)
 
 
@@ -316,10 +325,8 @@ def test_preview_export_strict_parity():
         assert err <= 4, err
         print(f"no-ops t=1.2: MAE={err:.2f}")
 
-        result = processor.render_source_frame(
-            {"input_path": str(dst), "timestamp": 1.2})
-        assert result["ok"], result.get("error")
-        jpeg = base64.b64decode(result["data_url"].split(",", 1)[1])
+        _, jpeg = _render_frame_bytes(processor.render_source_frame, {
+            "input_path": str(dst), "timestamp": 1.2})
         artifact = rgb_frame(jpeg, width, height)
         raw = _source_rgb(dst, width, height, 1.2)
         err = mean_error(artifact, raw)

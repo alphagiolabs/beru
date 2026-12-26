@@ -19,7 +19,7 @@ def _env_int(name, default=0, *, env=None):
         return default
 
 VALID_DELOGO_METHODS = frozenset({
-    "temporal", "mirror", "mosaic", "inpaint", "blur", "fill", "cover",
+    "temporal", "mirror", "mosaic", "inpaint", "ai", "blur", "fill", "cover",
 })
 
 

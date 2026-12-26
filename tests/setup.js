@@ -7,9 +7,9 @@ const previousEnvironment = Object.fromEntries(
 );
 Object.assign(process.env, testEnvironment.env);
 
-afterAll(() => {
+afterAll(async () => {
   try {
-    testEnvironment.cleanup();
+    await testEnvironment.cleanup();
   } finally {
     for (const [key, value] of Object.entries(previousEnvironment)) {
       if (value === undefined) delete process.env[key];
